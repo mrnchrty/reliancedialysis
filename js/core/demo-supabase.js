@@ -293,15 +293,238 @@ function createSeedDatabase() {
   };
 }
 
+// Add a separate, clearly synthetic dataset to existing preview browsers once.
+// This is not a synchronization with Supabase and never modifies existing records.
+function ensureAnalyticsSamples(db) {
+  if (db.analytics_samples_v1) return false;
+  const first = ['Alicia','Benito','Celia','Daniel','Elena','Felix','Gloria','Hector','Isabel','Jose','Karina','Lorenzo','Marina','Nestor','Olivia','Paolo','Rosa','Salvador','Teresa','Victor'];
+  const last = ['Amador','Bautista','Castillo','De Leon','Estrada'];
+  const slots = [
+    { id: 'Morning', start: '08:00', end: '11:00' },
+    { id: 'Midday', start: '11:00', end: '14:00' },
+    { id: 'Afternoon', start: '14:00', end: '17:00' }
+  ];
+  const machines = db.dialysis_machines.filter((m) => m.is_active && ['Available', 'Occupied'].includes(m.machine_status));
+  if (!machines.length) return false;
+  let otherCount = 0;
+  for (let i = 0; i < 100; i += 1) {
+    const patientId = uuid(), userId = uuid(), appointmentId = uuid();
+    const name = `${first[i % 20]} ${last[Math.floor(i / 20)]}`;
+    const month = Math.floor(i / 25) + 9;
+    const position = i % 25;
+    // A stable spread of past dates; avoid Sundays and the current day.
+    let day = month === 12 ? 1 + (position % 5) : 1 + ((position * 7) % 28);
+    let date = `2026-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    if (parseISODate(date).getUTCDay() === 0) date = addDays(date, -1);
+    const confirmed = month !== 9 && position < 11;
+    if (!confirmed) otherCount += 1;
+    const cancelled = !confirmed && otherCount > 33;
+    const shift = slots[position % slots.length];
+    let machineSlot = null;
+    if (confirmed) {
+      // Find an unused historical machine/time tuple; never overwrite a demo booking.
+      const candidates = [];
+      for (const machine of machines) for (const candidate of slots) {
+        if (!db.machine_slots.some((s) => s.machine_id === machine.machine_id && s.schedule_date === date && s.start_time === candidate.start)) candidates.push([machine, candidate]);
+      }
+      if (candidates.length) {
+        const [machine, candidate] = candidates[position % candidates.length];
+        machineSlot = { machine_slot_id: uuid(), machine_id: machine.machine_id, schedule_date: date,
+          start_time: candidate.start, end_time: candidate.end, slot_status: 'Booked', slot_key: candidate.id,
+          appointment_id: appointmentId, capacity_source: 'Demo sample' };
+        db.machine_slots.push(machineSlot);
+      }
+    }
+    const actualConfirmed = confirmed && Boolean(machineSlot);
+    const chosen = machineSlot ? slots.find((v) => v.id === machineSlot.slot_key) : shift;
+    const timestamp = `${date}T00:00:00Z`;
+    db.patients.push({ patient_id: patientId, user_id: userId, email: `reliance-sample-${String(i + 1).padStart(3, '0')}@example.invalid`, full_name: name,
+      account_status: 'Active', created_at: timestamp, updated_at: timestamp, synthetic_sample: true });
+    db.appointments.push({ appointment_id: appointmentId, patient_id: patientId, submitted_by: userId,
+      requested_date: date, requested_time: chosen.id, requested_start_time: chosen.start, requested_end_time: chosen.end,
+      confirmed_date: actualConfirmed ? date : null, confirmed_start_time: actualConfirmed ? chosen.start : null, confirmed_end_time: actualConfirmed ? chosen.end : null,
+      machine_slot_id: machineSlot?.machine_slot_id || null, appointment_status: actualConfirmed ? 'Confirmed' : 'Pending',
+      is_cancelled: cancelled, cancelled_at: cancelled ? timestamp : null, cancelled_by_role: cancelled ? 'patient' : null,
+      attendance_flag: cancelled ? 'Cancelled' : 'Scheduled', staff_remarks: 'Synthetic sample; no documents verified.',
+      status_history: [{ status: actualConfirmed ? 'Confirmed' : 'Pending', event_type: 'Synthetic sample', timestamp }],
+      reschedule_requested: false, cancellation_request: {}, correction_request: {}, created_at: timestamp, updated_at: timestamp,
+      synthetic_sample: true });
+  }
+  db.analytics_samples_v1 = true;
+  return true;
+}
+
+// Upgrade only untouched synthetic samples; never modify actual demo bookings.
+function ensureAnalyticsSampleOutcomes(db) {
+  if (!db.analytics_samples_v1 || db.analytics_sample_outcomes_v1) return false;
+  const machines = db.dialysis_machines.filter((m) => m.is_active && ['Available', 'Occupied'].includes(m.machine_status));
+  const shifts = [{ id: 'Morning', start: '08:00', end: '11:00' }, { id: 'Midday', start: '11:00', end: '14:00' }, { id: 'Afternoon', start: '14:00', end: '17:00' }];
+  for (const a of db.appointments.filter((row) => row.synthetic_sample && !row.is_cancelled && row.attendance_flag === 'Scheduled')) {
+    const hasSession = db.dialysis_sessions.some((session) => session.appointment_id === a.appointment_id);
+    if (hasSession) continue;
+    if (a.appointment_status === 'Confirmed') {
+      const slot = db.machine_slots.find((item) => item.machine_slot_id === a.machine_slot_id && item.appointment_id === a.appointment_id && item.slot_status === 'Booked');
+      if (!slot) continue;
+      db.dialysis_sessions.push({ session_id: uuid(), appointment_id: a.appointment_id, patient_id: a.patient_id,
+        machine_id: slot.machine_id, recorded_by: null, treatment_date: a.confirmed_date,
+        actual_start_time: a.confirmed_start_time, actual_end_time: a.confirmed_end_time,
+        session_status: 'Completed', is_released_to_patient: false,
+        treatment_notes: 'SYNTHETIC SAMPLE: no actual treatment was performed.', created_at: nowISO(), synthetic_sample: true });
+      slot.slot_status = 'Completed';
+      a.attendance_flag = 'Attended';
+    } else if (a.appointment_status === 'Pending' && !a.machine_slot_id) {
+      let slot = db.machine_slots.find((item) => item.schedule_date === a.requested_date && item.start_time === a.requested_start_time && item.slot_status === 'Available' && !item.appointment_id && machines.some((m) => m.machine_id === item.machine_id));
+      if (!slot) {
+        const machine = machines.find((m) => !db.machine_slots.some((item) => item.machine_id === m.machine_id && item.schedule_date === a.requested_date && item.start_time === a.requested_start_time));
+        if (machine) {
+          const shift = shifts.find((item) => item.id === a.requested_time);
+          if (!shift) continue;
+          slot = { machine_slot_id: uuid(), machine_id: machine.machine_id, schedule_date: a.requested_date,
+            start_time: shift.start, end_time: shift.end, slot_status: 'Available', slot_key: shift.id, capacity_source: 'Demo sample' };
+          db.machine_slots.push(slot);
+        }
+      }
+      if (!slot) continue;
+      slot.slot_status = 'Booked'; slot.appointment_id = a.appointment_id;
+      a.machine_slot_id = slot.machine_slot_id;
+      a.appointment_status = 'Confirmed';
+      a.confirmed_date = a.requested_date; a.confirmed_start_time = slot.start_time; a.confirmed_end_time = slot.end_time;
+      a.attendance_flag = 'No-Show';
+    } else continue;
+    a.status_history = [...(a.status_history || []), { status: a.appointment_status, event_type: 'Synthetic sample outcome', timestamp: nowISO(), remarks: 'Sample only; not an actual treatment.' }];
+  }
+  db.analytics_sample_outcomes_v1 = true;
+  return true;
+}
+
+// An additional synthetic batch for preview analytics. It is separate from live data.
+function ensureAdditionalAnalyticsSamples(originalDb) {
+  if (originalDb.analytics_extra_samples_v1) return false;
+  // Stage the batch so an unavailable slot cannot leave a partially imported set.
+  const db = { ...originalDb, patients: [...originalDb.patients], appointments: [...originalDb.appointments], machine_slots: [...originalDb.machine_slots], dialysis_sessions: [...originalDb.dialysis_sessions] };
+  const first = ['Alicia','Benito','Celia','Daniel','Elena','Felix','Gloria','Hector','Isabel','Jose','Karina','Lorenzo','Marina','Nestor','Olivia','Paolo','Rosa','Salvador','Teresa','Victor'];
+  const last = ['Flores','Garcia','Hernandez','Ignacio','Jimenez','Lazaro','Mendoza','Navarro','Ocampo','Pascual','Quinto','Rivera','Soriano','Torres'];
+  const shifts = [{ id: 'Morning', start: '08:00', end: '11:00' }, { id: 'Midday', start: '11:00', end: '14:00' }, { id: 'Afternoon', start: '14:00', end: '17:00' }];
+  const machines = db.dialysis_machines.filter((m) => m.is_active && ['Available', 'Occupied'].includes(m.machine_status));
+  if (!machines.length) return false;
+  const dates = [];
+  for (let date = '2026-09-01'; date <= '2026-12-05'; date = addDays(date, 1)) if (parseISODate(date).getUTCDay() !== 0) dates.push(date);
+  for (let i = 0; i < 268; i += 1) {
+    const patientId = uuid(), userId = uuid(), appointmentId = uuid();
+    const kind = i % 3 === 0 ? 'completed' : i % 3 === 1 ? 'missed' : 'cancelled';
+    const name = `${first[i % 20]} ${last[Math.floor(i / 20)]}`;
+    let date = dates[(i * 29) % dates.length];
+    let shift = shifts[i % shifts.length];
+    let slot = null;
+    if (kind !== 'cancelled') {
+      // Try other historical tuples if an existing booking occupies the first choice.
+      outer: for (let d = 0; d < dates.length; d += 1) {
+        const candidateDate = dates[(i * 29 + d) % dates.length];
+        for (const candidate of shifts) for (const machine of machines) {
+          if (db.machine_slots.some((entry) => entry.schedule_date === candidateDate && entry.machine_id === machine.machine_id && entry.start_time === candidate.start)) continue;
+          date = candidateDate; shift = candidate;
+          slot = { machine_slot_id: uuid(), machine_id: machine.machine_id, schedule_date: date, start_time: shift.start, end_time: shift.end,
+            slot_status: kind === 'completed' ? 'Completed' : 'Booked', slot_key: shift.id, appointment_id: appointmentId, capacity_source: 'Demo sample' };
+          break outer;
+        }
+      }
+      if (!slot) return false;
+      db.machine_slots.push(slot);
+    }
+    const timestamp = `${date}T00:00:00Z`;
+    db.patients.push({ patient_id: patientId, user_id: userId, email: `reliance-sample-${String(i + 101).padStart(3, '0')}@example.invalid`, full_name: name,
+      account_status: 'Active', created_at: timestamp, updated_at: timestamp, synthetic_sample: true });
+    db.appointments.push({ appointment_id: appointmentId, patient_id: patientId, submitted_by: userId,
+      requested_date: date, requested_time: shift.id, requested_start_time: shift.start, requested_end_time: shift.end,
+      confirmed_date: slot ? date : null, confirmed_start_time: slot ? shift.start : null, confirmed_end_time: slot ? shift.end : null,
+      machine_slot_id: slot?.machine_slot_id || null, appointment_status: slot ? 'Confirmed' : 'Pending',
+      is_cancelled: kind === 'cancelled', cancelled_at: kind === 'cancelled' ? timestamp : null,
+      attendance_flag: kind === 'completed' ? 'Attended' : kind === 'missed' ? 'No-Show' : 'Cancelled',
+      staff_remarks: 'SYNTHETIC SAMPLE - not a real patient or treatment; documents not verified.',
+      status_history: [{ status: slot ? 'Confirmed' : 'Pending', event_type: 'Synthetic sample outcome', timestamp }],
+      reschedule_requested: false, cancellation_request: {}, correction_request: {}, created_at: timestamp, updated_at: timestamp, synthetic_sample: true });
+    if (kind === 'completed') db.dialysis_sessions.push({ session_id: uuid(), appointment_id: appointmentId, patient_id: patientId, machine_id: slot.machine_id,
+      treatment_date: date, actual_start_time: shift.start, actual_end_time: shift.end, session_status: 'Completed', is_released_to_patient: false,
+      treatment_notes: 'SYNTHETIC SAMPLE: no actual treatment was performed.', created_at: timestamp, synthetic_sample: true });
+  }
+  db.analytics_extra_samples_v1 = true;
+  Object.assign(originalDb, db);
+  return true;
+}
+
+// Upgrade unchanged demo-only no-shows to a varied (but reproducible) distribution.
+function varySampleOutcomes(db) {
+  if (!db.analytics_extra_samples_v1 || db.analytics_varied_outcomes_v1) return false;
+  const patients = new Map(db.patients.filter((p) => p.synthetic_sample).map((p) => [p.patient_id, p]));
+  for (const a of db.appointments) {
+    const patient = patients.get(a.patient_id);
+    const match = patient?.email?.match(/^reliance-sample-(\d{3})@example\.invalid$/);
+    if (!a.synthetic_sample || !match || Number(match[1]) < 101 || a.attendance_flag !== 'No-Show' || a.is_cancelled) continue;
+    const n = Number(match[1]);
+    if (((n * 73 + 19) % 101) >= 48 || db.dialysis_sessions.some((s) => s.appointment_id === a.appointment_id)) continue;
+    const slot = db.machine_slots.find((s) => s.machine_slot_id === a.machine_slot_id && s.appointment_id === a.appointment_id && s.slot_status === 'Booked');
+    if (!slot) continue;
+    db.dialysis_sessions.push({ session_id: uuid(), appointment_id: a.appointment_id, patient_id: a.patient_id, machine_id: slot.machine_id,
+      treatment_date: a.confirmed_date, actual_start_time: a.confirmed_start_time, actual_end_time: a.confirmed_end_time,
+      session_status: 'Completed', is_released_to_patient: false, treatment_notes: 'SYNTHETIC SAMPLE: no actual treatment was performed.',
+      created_at: nowISO(), synthetic_sample: true });
+    slot.slot_status = 'Completed'; a.attendance_flag = 'Attended';
+    a.status_history = [...(a.status_history || []), { status: 'Confirmed', event_type: 'Synthetic outcome revision', timestamp: nowISO(), remarks: 'Sample only; no actual treatment.' }];
+  }
+  db.analytics_varied_outcomes_v1 = true;
+  return true;
+}
+
+// Leave a small number of synthetic requests pending, without touching real bookings.
+function ensureSamplePending(db) {
+  if (!db.analytics_varied_outcomes_v1 || db.analytics_sample_pending_v1) return false;
+  const samplePatients = new Map(db.patients.filter((p) => p.synthetic_sample && /^reliance-sample-\d{3}@example\.invalid$/.test(p.email || '')).map((p) => [p.patient_id, p]));
+  const samples = db.appointments.filter((a) => a.synthetic_sample && samplePatients.has(a.patient_id));
+  const existing = samples.filter((a) => a.appointment_status === 'Pending' && !a.is_cancelled).length;
+  const required = Math.max(0, 18 - existing);
+  const candidates = samples.filter((a) => a.appointment_status === 'Confirmed' && a.attendance_flag === 'No-Show' && !a.is_cancelled &&
+    !db.dialysis_sessions.some((s) => s.appointment_id === a.appointment_id) &&
+    db.machine_slots.some((s) => s.machine_slot_id === a.machine_slot_id && s.appointment_id === a.appointment_id && s.slot_status === 'Booked'));
+  candidates.sort((a, b) => {
+    const key = (item) => (Number(samplePatients.get(item.patient_id).email.match(/\d{3}/)[0]) * 73 + 19) % 367;
+    return key(a) - key(b);
+  });
+  if (candidates.length < required) return false;
+  for (const a of candidates.slice(0, required)) {
+    const slot = db.machine_slots.find((s) => s.machine_slot_id === a.machine_slot_id);
+    slot.slot_status = 'Available'; slot.appointment_id = null;
+    a.appointment_status = 'Pending'; a.attendance_flag = 'Scheduled';
+    a.attendance_recorded_by = null; a.attendance_recorded_at = null;
+    a.confirmed_date = null; a.confirmed_start_time = null; a.confirmed_end_time = null;
+    a.machine_slot_id = null; a.machine_snapshot = {};
+    a.status_history = [...(a.status_history || []), { status: 'Pending', event_type: 'Synthetic sample revision', timestamp: nowISO(), remarks: 'Fictional sample changed to pending; no actual appointment.' }];
+  }
+  db.analytics_sample_pending_v1 = true;
+  return true;
+}
+
 function loadDb() {
   try {
     const raw = localStorage.getItem(DB_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.patients) && Array.isArray(parsed.staff)) return parsed;
+      if (parsed && Array.isArray(parsed.patients) && Array.isArray(parsed.staff)) {
+        const added = ensureAnalyticsSamples(parsed);
+        const upgraded = ensureAnalyticsSampleOutcomes(parsed);
+        const additional = ensureAdditionalAnalyticsSamples(parsed);
+        const varied = varySampleOutcomes(parsed);
+        const pending = ensureSamplePending(parsed);
+        if (added || upgraded || additional || varied || pending) saveDb(parsed);
+        return parsed;
+      }
     }
   } catch { /* reseed */ }
   const seeded = createSeedDatabase();
+  ensureAnalyticsSamples(seeded);
+  ensureAnalyticsSampleOutcomes(seeded);
+  ensureAdditionalAnalyticsSamples(seeded);
+  varySampleOutcomes(seeded);
+  ensureSamplePending(seeded);
   saveDb(seeded);
   return seeded;
 }
@@ -1047,6 +1270,19 @@ export function createDemoSupabaseClient() {
         case 'create_appointment_request': {
           if (!actor.patient) return err('Active patient record required.');
           const slot = (db.config.time_slots || []).find((s) => s.id === args.p_requested_time);
+          const patient = actor.patient;
+          const profile = db.patient_medical_profiles.find((p) => p.patient_id === patient.patient_id);
+          if (!patient.full_name || !patient.date_of_birth || !patient.sex || !patient.address || !patient.municipality || !patient.contact_number || !profile?.height || !profile?.weight || !profile?.blood_type || !profile?.diagnosis) return err('Complete your personal and medical profile before booking.');
+          const missing = (db.config.required_document_types || []).filter((type) => !db.patient_documents.some((d) => d.patient_id === patient.patient_id && d.document_type === type && d.is_current !== false && !d.is_outdated && !d.correction_requested && ['Pending', 'Verified'].includes(d.verification_status)));
+          if (missing.length) return err(`Submit the required documents before booking: ${missing.join(', ')}.`);
+          const date = args.p_requested_date;
+          const diff = parseISODate(date) && Math.round((parseISODate(date) - parseISODate(today)) / 86400000);
+          if (!slot || !Number.isFinite(diff) || diff < (db.config.allow_same_day ? 0 : (db.config.min_lead_days ?? 1)) || diff > (db.config.max_advance_days ?? 90) || !(db.config.operating_days || []).includes(isoWeekday(date))) return err('Select an available date and time.');
+          if (db.appointments.some((a) => a.patient_id === patient.patient_id && a.requested_date === date && a.requested_time === slot.id && !a.is_cancelled && ['Pending', 'Under Review', 'Confirmed'].includes(a.appointment_status))) return err('You already have an active appointment request for this date and time.');
+          ensureSlotsInDb(db, date, date);
+          const free = db.machine_slots.filter((ms) => ms.schedule_date === date && ms.slot_key === slot.id && ms.slot_status === 'Available' && db.dialysis_machines.some((m) => m.machine_id === ms.machine_id && m.is_active && ['Available', 'Occupied'].includes(m.machine_status))).length;
+          const pending = db.appointments.filter((a) => a.requested_date === date && a.requested_time === slot.id && !a.machine_slot_id && !a.is_cancelled && ['Pending', 'Under Review', 'Confirmed'].includes(a.appointment_status)).length;
+          if (free - pending <= 0) return err('The selected date and time no longer have available capacity.');
           const id = uuid();
           const appt = {
             appointment_id: id,
@@ -1126,13 +1362,35 @@ export function createDemoSupabaseClient() {
         }
 
         case 'request_cancellation': {
-          const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id);
+          const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id && x.patient_id === actor.patient?.patient_id);
           if (!a) return err('Appointment not found.');
-          a.cancellation_request = { status: 'Pending', reason: args.p_reason || null, requested_at: nowISO() };
-          a.status_history = [...(a.status_history || []), { status: a.appointment_status, event_type: 'Cancellation Requested', timestamp: nowISO(), remarks: args.p_reason || 'Requested by patient.' }];
+          if (a.is_cancelled) return err('This appointment is already cancelled.');
+          if (!['Pending', 'Under Review', 'Confirmed'].includes(a.appointment_status) || (a.confirmed_date || a.requested_date) < today || (a.attendance_flag || 'Scheduled') !== 'Scheduled' || db.dialysis_sessions.some((session) => session.appointment_id === a.appointment_id)) return err('This appointment cannot be cancelled online. Please contact the clinic.');
+          const reason = String(args.p_reason || '').trim() || null;
+          const original = { requested_date: a.requested_date, requested_time: a.requested_time, confirmed_date: a.confirmed_date, confirmed_start_time: a.confirmed_start_time, confirmed_end_time: a.confirmed_end_time, appointment_status: a.appointment_status, machine_slot_id: a.machine_slot_id };
+          const releasedCapacity = Boolean(a.machine_slot_id);
+          if (a.machine_slot_id) {
+            const machineSlot = db.machine_slots.find((ms) => ms.machine_slot_id === a.machine_slot_id);
+            if (machineSlot && machineSlot.appointment_id === a.appointment_id) {
+              machineSlot.appointment_id = null;
+              if (['Booked', 'Reserved'].includes(machineSlot.slot_status)) machineSlot.slot_status = 'Available';
+            }
+            a.machine_slot_id = null;
+          }
+          if (!a.original_details || !Object.keys(a.original_details).length) a.original_details = original;
+          a.is_cancelled = true;
+          a.cancelled_at = nowISO();
+          a.cancellation_reason = reason;
+          a.cancelled_by_role = 'patient';
+          a.attendance_flag = 'Cancelled';
+          a.reschedule_requested = false;
+          a.cancellation_request = { status: 'Approved', reason, requested_at: nowISO(), processed_at: nowISO(), requested_by: actor.user.id, original_status: a.appointment_status, original_snapshot: original, automatic: true };
+          a.status_history = [...(a.status_history || []), { status: a.appointment_status, event_type: 'Cancelled by Patient', timestamp: nowISO(), remarks: reason || 'Patient cancelled the appointment.' }];
           a.updated_at = nowISO();
+          addNotification(db, actor.user.id, { title: 'Appointment Cancelled', message: 'Your appointment was cancelled.', notification_type: 'Appointment', related_appointment_id: a.appointment_id, destination: { panel: 'patient', section: 'book-appointment', appointment_id: a.appointment_id }, action_label: 'Open appointment' });
+          addAudit(db, actor, { activity: 'Appointment Cancelled by Patient', module: 'Appointments', recordId: a.appointment_id, details: { reason, released_capacity: releasedCapacity } });
           saveDb(db);
-          return ok(a);
+          return ok({ success: true, status: 'Cancelled', is_cancelled: true });
         }
 
         case 'assign_machine_and_confirm_appointment': {
@@ -1140,29 +1398,36 @@ export function createDemoSupabaseClient() {
           const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id);
           const m = db.dialysis_machines.find((x) => x.machine_id === args.p_machine_id);
           if (!a || !m) return err('Appointment or machine not found.');
-          ensureSlotsInDb(db, args.p_confirmed_date, args.p_confirmed_date);
-          let slot = db.machine_slots.find((ms) => ms.machine_id === m.machine_id && ms.schedule_date === args.p_confirmed_date && ms.slot_key === args.p_slot_id);
-          if (!slot) {
-            slot = {
-              machine_slot_id: uuid(), machine_id: m.machine_id, schedule_date: args.p_confirmed_date,
-              start_time: args.p_start_time, end_time: args.p_end_time, slot_status: 'Booked',
-              slot_key: args.p_slot_id, slot_label: args.p_slot_id, appointment_id: a.appointment_id, capacity_source: 'Generated'
-            };
-            db.machine_slots.push(slot);
-          } else {
-            slot.slot_status = 'Booked';
-            slot.appointment_id = a.appointment_id;
-          }
+          if (actor.role !== 'super_admin' && !actor.staff?.permissions?.manage_appointments) return err('Unauthorized: appointment-management permission required.');
+          if (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status) || a.machine_slot_id) return err('Only an unconfirmed request can be confirmed.');
+          if (!m.is_active || !['Available', 'Occupied'].includes(m.machine_status)) return err('The selected machine is unavailable.');
+          const missing = (db.config.required_document_types || []).filter((type) => !db.patient_documents.some((d) => d.patient_id === a.patient_id && d.document_type === type && d.is_current !== false && !d.is_outdated && !d.correction_requested && d.verification_status === 'Verified'));
+          if (missing.length) return err(`All current required documents must be verified before confirmation. Missing: ${missing.join(', ')}.`);
+          const configuredSlot = (db.config.time_slots || []).find((s) => s.id === args.p_slot_id);
+          const date = args.p_confirmed_date;
+          const diff = parseISODate(date) && Math.round((parseISODate(date) - parseISODate(today)) / 86400000);
+          if (!configuredSlot || !Number.isFinite(diff) || diff < (db.config.allow_same_day ? 0 : (db.config.min_lead_days ?? 1)) || diff > (db.config.max_advance_days ?? 90) || !(db.config.operating_days || []).includes(isoWeekday(date))) return err('Select an available date and time.');
+          ensureSlotsInDb(db, date, date);
+          const slot = db.machine_slots.find((ms) => ms.machine_id === m.machine_id && ms.schedule_date === date && ms.slot_key === args.p_slot_id && ms.slot_status === 'Available' && !ms.appointment_id);
+          if (!slot) return err('The selected machine is not available for this date and time.');
+          const free = db.machine_slots.filter((ms) => ms.schedule_date === date && ms.slot_key === configuredSlot.id && ms.slot_status === 'Available' && db.dialysis_machines.some((machine) => machine.machine_id === ms.machine_id && machine.is_active && ['Available', 'Occupied'].includes(machine.machine_status))).length;
+          const pending = db.appointments.filter((item) => item.requested_date === date && item.requested_time === configuredSlot.id && !item.machine_slot_id && !item.is_cancelled && ['Pending', 'Under Review', 'Confirmed'].includes(item.appointment_status)).length;
+          const ownReservation = a.requested_date === date && a.requested_time === configuredSlot.id ? 1 : 0;
+          if (free - pending + ownReservation <= 0) return err('No eligible machine capacity remains for this date and time.');
+          slot.slot_status = 'Booked';
+          slot.appointment_id = a.appointment_id;
           a.machine_slot_id = slot.machine_slot_id;
           a.confirmed_date = args.p_confirmed_date;
-          a.confirmed_start_time = args.p_start_time;
-          a.confirmed_end_time = args.p_end_time;
+          a.confirmed_start_time = configuredSlot.start_time;
+          a.confirmed_end_time = configuredSlot.end_time;
           a.appointment_status = 'Confirmed';
           a.processed_by = actor.staff?.staff_id || null;
           a.staff_remarks = args.p_remarks || a.staff_remarks;
           a.machine_snapshot = { machine_id: m.machine_id, machine_code: m.machine_code, machine_name: m.machine_name };
           a.status_history = [...(a.status_history || []), { status: 'Confirmed', event_type: 'Confirmed & Machine Assigned', timestamp: nowISO(), remarks: `Assigned to ${m.machine_code}.` }];
           a.updated_at = nowISO();
+          const patient = db.patients.find((p) => p.patient_id === a.patient_id);
+          addNotification(db, patient?.user_id, { title: 'Appointment Confirmed', message: `Your appointment is confirmed for ${a.confirmed_date}, ${configuredSlot.display || configuredSlot.id}.`, notification_type: 'Appointment', related_appointment_id: a.appointment_id, destination: { panel: 'patient', section: 'book-appointment', appointment_id: a.appointment_id }, action_label: 'Open appointment' });
           addAudit(db, actor, { activity: 'Confirmed Appointment & Assigned Machine', module: 'Appointments', recordId: a.appointment_id, details: { machine_code: m.machine_code }, severity: 'Info' });
           saveDb(db);
           return ok(a);
@@ -1172,11 +1437,17 @@ export function createDemoSupabaseClient() {
           if (!['staff', 'super_admin'].includes(actor.role)) return err('Unauthorized: staff access required.');
           const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id);
           if (!a) return err('Appointment not found.');
+          if (actor.role !== 'super_admin' && !actor.staff?.permissions?.manage_appointments) return err('Unauthorized: appointment-management permission required.');
+          if (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status) || a.machine_slot_id) return err('Only unconfirmed requests can change status here.');
+          if (!['Pending', 'Under Review', 'Rejected'].includes(args.p_status)) return err('Invalid appointment status.');
+          if (args.p_status === 'Rejected' && !String(args.p_remarks || '').trim()) return err('A reason is required when rejecting an appointment.');
           a.appointment_status = args.p_status;
           if (args.p_remarks !== undefined) a.staff_remarks = args.p_remarks;
           a.processed_by = actor.staff?.staff_id || null;
           a.status_history = [...(a.status_history || []), { status: args.p_status, event_type: `Status: ${args.p_status}`, timestamp: nowISO(), remarks: args.p_remarks || null }];
           a.updated_at = nowISO();
+          const patient = db.patients.find((p) => p.patient_id === a.patient_id);
+          addNotification(db, patient?.user_id, { title: 'Appointment Status Updated', message: `Your appointment status is now ${args.p_status}.${args.p_remarks ? ` Staff remarks: ${args.p_remarks}` : ''}`, notification_type: 'Appointment', related_appointment_id: a.appointment_id, destination: { panel: 'patient', section: 'book-appointment', appointment_id: a.appointment_id }, action_label: 'Open appointment' });
           addAudit(db, actor, { activity: `Appointment ${args.p_status}`, module: 'Appointments', recordId: a.appointment_id, severity: 'Info' });
           saveDb(db);
           return ok(a);
@@ -1644,11 +1915,18 @@ export function createDemoSupabaseClient() {
             const done = completedIds.has(a.appointment_id);
             if (done) att += 1;
             else if (a.attendance_flag === 'No-Show') miss += 1;
-            else if (a.attendance_flag === 'Cancelled') canc += 1;
+            else if (a.is_cancelled || a.attendance_flag === 'Cancelled') canc += 1;
             else sched += 1;
-            statusCounts[a.appointment_status] = (statusCounts[a.appointment_status] || 0) + 1;
+            const status = a.is_cancelled ? 'Cancelled' : a.appointment_status;
+            statusCounts[status] = (statusCounts[status] || 0) + 1;
           }
           const explicit = att + miss + canc;
+          const recommendations = [];
+          if (explicit < 10) recommendations.push({ severity: 'info', area: 'Attendance', message: `Only ${explicit} recorded outcomes in this selection; recommendations start at 10.` });
+          else {
+            if (att + miss && miss / (att + miss) >= 0.15) recommendations.push({ severity: 'warning', area: 'Attendance', message: 'Missed appointments are elevated. Review reminders and follow-up procedures.' });
+            if (canc / explicit >= 0.2) recommendations.push({ severity: 'warning', area: 'Cancellations', message: 'Cancellations are elevated. Review cancellation reasons and available capacity.' });
+          }
           return ok({
             counts: { attended: att, missed: miss, cancelled: canc, scheduled_not_recorded: sched },
             rates: {
@@ -1657,7 +1935,8 @@ export function createDemoSupabaseClient() {
               cancellation_rate: explicit > 0 ? Number(((canc / explicit) * 100).toFixed(2)) : null
             },
             status_counts: statusCounts,
-            recommendations: []
+            thresholds: { min_recorded_outcomes: 10, missed_rate_pct: 15, cancel_rate_pct: 20 },
+            recommendations
           });
         }
 
@@ -1669,6 +1948,16 @@ export function createDemoSupabaseClient() {
           const slots = db.machine_slots.filter((ms) => dateMatch(ms.schedule_date, from, to, f.month, f.year) && machs.some((m) => m.machine_id === ms.machine_id));
           const avail = slots.filter((s) => s.slot_status !== 'Cancelled' && s.slot_status !== 'Maintenance').length;
           const occ = slots.filter((s) => ['Reserved', 'Booked', 'Completed'].includes(s.slot_status)).length;
+          const windows = (db.config.time_slots || []).map((t) => {
+            const ws = slots.filter((s) => s.slot_key === t.id);
+            const available = ws.filter((s) => !['Cancelled', 'Maintenance'].includes(s.slot_status)).length;
+            const occupied = ws.filter((s) => ['Reserved', 'Booked', 'Completed'].includes(s.slot_status)).length;
+            return { window_start: t.start_time, available_slots: available, occupied_slots: occupied, rate: available ? Number(((occupied / available) * 100).toFixed(2)) : 0 };
+          });
+          const recommendations = windows.filter((w) => w.available_slots >= 10 && (w.rate >= 85 || w.rate < 30)).map((w) => ({
+            severity: w.rate >= 85 ? 'warning' : 'info', area: 'Machine capacity',
+            message: `The ${w.window_start} window is ${w.rate}% utilized across ${w.available_slots} generated usable slots. Review capacity and flexible scheduling for this window.`
+          }));
           return ok({
             kpis: {
               total_available_slots: avail,
@@ -1681,14 +1970,9 @@ export function createDemoSupabaseClient() {
               available_slots: slots.filter((s) => s.machine_id === m.machine_id && s.slot_status !== 'Cancelled' && s.slot_status !== 'Maintenance').length,
               occupied_slots: slots.filter((s) => s.machine_id === m.machine_id && ['Reserved', 'Booked', 'Completed'].includes(s.slot_status)).length
             })),
-            windows: (db.config.time_slots || []).map((t) => {
-              const ws = slots.filter((s) => s.slot_key === t.id);
-              const wa = ws.filter((s) => s.slot_status !== 'Cancelled' && s.slot_status !== 'Maintenance').length;
-              const wo = ws.filter((s) => ['Reserved', 'Booked', 'Completed'].includes(s.slot_status)).length;
-              return { window_start: t.start_time, available_slots: wa, occupied_slots: wo, rate: wa ? Number(((wo / wa) * 100).toFixed(2)) : 0 };
-            }),
+            windows,
             machines: db.dialysis_machines.filter((m) => m.is_active),
-            recommendations: []
+            recommendations
           });
         }
 
@@ -1712,6 +1996,14 @@ export function createDemoSupabaseClient() {
               if (a.is_recurring) r.recurring += 1; else r.one_off += 1;
             }
           }
+          const topSlot = [...slotMap.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])))[0];
+          const recommendations = [];
+          if (!appts.length) recommendations.push({ severity: 'info', area: 'Demand', message: 'No requests match this period.' });
+          else if (appts.length >= 10 && topSlot && Math.round(topSlot[1] / appts.length * 100) >= 60) recommendations.push({
+            severity: 'warning', area: 'Demand', message: `${Math.round(topSlot[1] / appts.length * 100)}% of requests are for the ${topSlot[0]} shift. Review schedule distribution and capacity for that shift.`
+          });
+          const unverified = db.patient_medical_profiles.filter((m) => (m.recurring_days || []).length > 0 && !m.schedule_verified_at).length;
+          if (unverified) recommendations.push({ severity: 'warning', area: 'Recurring schedules', message: `${unverified} recurring schedule(s) await staff verification.` });
           return ok({
             total_requests: appts.length,
             by_slot: [...slotMap.entries()].map(([label, requests]) => ({ label, requests })),
@@ -1723,7 +2015,7 @@ export function createDemoSupabaseClient() {
               unverified_patient_entries: db.patient_medical_profiles.filter((m) => (m.recurring_days || []).length > 0 && !m.schedule_verified_at).length
             },
             time_slots: (db.config.time_slots || []).map((t) => ({ id: t.id, label: t.label, display: t.display })),
-            recommendations: []
+            recommendations
           });
         }
 

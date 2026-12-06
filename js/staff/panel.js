@@ -1,4 +1,4 @@
-// Staff Panel — Dashboard, Appointment Management, Machine Management and Patient Record.
+// Staff — Dashboard, Appointment Management, Machine Management and Patient Record.
 // Document verification, recurring suggestions, sessions and notifications are integrated here.
 import {
   $, $$, esc, formatDate, formatDateTime, formatTime, shortId, badge,
@@ -6,27 +6,28 @@ import {
   checkboxField, formData, createSearchSelect, SELECT_PLACEHOLDER, keepSearchFocus
 } from '../core/dom.js';
 import { getSupabase, rpc } from '../core/supabase.js';
+import { isStaffVisibleAppointment } from '../core/staff-visibility.js';
+import { recurringPreviewDates } from './appointment-review.js';
 import { guardRole } from '../core/auth.js';
 import { setupPanel } from '../core/layout.js';
 import { slotDisplay, prettyDocumentType, configTimeSlots, configOperatingDays, WEEKDAY_NAMES, MUNICIPALITIES, MATCHED_MUNICIPALITY_SOURCE } from '../core/forms.js';
 import { renderMonthCalendar, monthDate } from '../core/calendar.js';
-import { openDocument, renderDocumentStatus, documentMeta, uploadAuthorizedMedicalFile } from '../core/documents.js';
+import { openDocument, signedDocumentUrl, renderDocumentStatus, documentMeta, uploadAuthorizedMedicalFile } from '../core/documents.js';
 import {
-  toast, openModal, confirmDialog, renderTable, renderKeyValue, renderTimeline,
+  toast, openModal, confirmDialog, renderTable, renderKeyValue,
   rawHtml, renderSectionHeader, renderStatCard, validateForm, setFormMessage, withButton, showLoading
 } from '../core/ui.js';
 import { printAppointmentReport, printPatientRecordReport } from '../core/reports.js';
 import {
-  renderEmailWorkspace, openComposeEmailModal, staffEmailTemplates,
-  appointmentEmailDraft, patientRecordEmailDraft
+  openComposeEmailModal, staffEmailTemplates,
+  appointmentEmailDraft
 } from '../core/email-workspace.js';
 
 const SIDEBAR = [
   { id: 'dashboard', label: 'Dashboard', icon: '▦' },
   { id: 'appointment-management', label: 'Appointment Management', icon: '▤' },
   { id: 'machine-management', label: 'Machine Management', icon: '⚙' },
-  { id: 'patient-record', label: 'Patient Record', icon: '▧' },
-  { id: 'email', label: 'Email', icon: '✉' }
+  { id: 'patient-record', label: 'Patient Record', icon: '▧' }
 ];
 
 async function selectOrThrow(builder) {
@@ -47,15 +48,14 @@ async function loadOpsData() {
     config,
     patients,
     patientsById: new Map(patients.map((p) => [p.patient_id, p])),
-    appointments,
+    appointments: appointments.filter(isStaffVisibleAppointment),
     machines,
     machinesById: new Map(machines.map((m) => [m.machine_id, m]))
   };
 }
 
 function appointmentBadges(appt) {
-  const parts = [badge(appt.appointment_status)];
-  if (appt.is_cancelled) parts.push(badge('Cancellation processed', 'danger'));
+  const parts = [appt.is_cancelled ? badge('Cancelled', 'danger') : badge(appt.appointment_status)];
   if (appt.reschedule_requested) parts.push(badge('Reschedule pending', 'warning'));
   if (appt.cancellation_request?.status === 'Pending') parts.push(badge('Cancellation pending', 'warning'));
   if (appt.correction_request?.document_type) parts.push(badge('Correction requested', 'warning'));
@@ -175,13 +175,13 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
   const detail = await rpc('get_appointment_detail', { p_appointment_id: appointmentId });
   const ops = await loadOpsData();
   const a = detail.appointment || {};
+  if (!isStaffVisibleAppointment(a)) throw new Error('This appointment is no longer available.');
   const p = detail.patient || {};
   const m = detail.medical_profile || {};
   const machine = detail.machine || {};
   const config = detail.config || ops.config;
   const slots = configTimeSlots(config);
   const machines = eligibleMachines(ops.machines);
-  const correction = a.correction_request || {};
   const reschedule = a.reschedule_request || {};
   const cancellation = a.cancellation_request || {};
   const slotOptions = slots.map((s) => ({ value: s.id, label: s.display || s.label || s.id }));
@@ -189,63 +189,50 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
 
   const pendingDocs = (detail.documents || []).filter((d) => d.is_current !== false && ['Pending', 'Needs Correction'].includes(d.verification_status)).length;
   const decidable = !a.is_cancelled && ['Pending', 'Under Review'].includes(a.appointment_status);
-  const patientCard = `<section class="card"><div class="card-header"><div><h2>Patient information</h2><p>Authorized staff record.</p></div>${p.email ? '<button type="button" class="btn btn-secondary btn-small" data-email-patient-appt>Email patient</button>' : ''}</div>${renderKeyValue([
+  const patientCard = `<section class="card"><div class="card-header"><div><h2><span>2.</span> Patient information</h2></div>${p.email ? '<button type="button" class="btn btn-secondary btn-small" data-email-patient-appt>Email patient</button>' : ''}</div>${renderKeyValue([
     ['Patient ID', shortId(p.patient_id)], ['Full name', p.full_name], ['Email', p.email], ['Date of birth', formatDate(p.date_of_birth)],
     ['Sex', p.sex_other || p.sex], ['Contact', p.contact_number], ['Address', p.address]
   ])}</section>`;
-  const medicalCard = `<section class="card"><div class="card-header"><div><h2>Medical profile</h2><p>Baseline weight is separate from session weights.</p></div></div>${renderKeyValue([
+  const medicalCard = `<section class="card"><div class="card-header"><div><h2><span>3.</span> Medical profile</h2><p>Baseline weight is separate from session weights.</p></div></div>${renderKeyValue([
     ['Diagnosis', m.diagnosis], ['Blood type', m.blood_type],
     ['Baseline weight', m.weight ? `${m.weight} kg` : null], ['Recurring days', Array.isArray(m.recurring_days) ? m.recurring_days.join(', ') : null], ['Preferred time', m.preferred_time ? slotDisplay(config, m.preferred_time) : null]
   ])}</section>`;
 
   const content = `
+    <button type="button" class="staff-review-back" data-review-back>← Back to appointment requests</button>
     ${a.is_cancelled ? '<div class="notice notice-danger">Processed cancellation is recorded. Original details and history are preserved.</div>' : ''}
-    ${a.reschedule_requested ? `<div class="notice notice-warning">Pending reschedule: ${esc(reschedule.new_date || '')} · ${esc(slotDisplay(config, reschedule.new_time || ''))}${reschedule.reason ? ` · ${esc(reschedule.reason)}` : ''}</div>` : ''}
     ${cancellation?.status === 'Pending' ? `<div class="notice notice-warning">Pending cancellation request: ${esc(cancellation.reason || 'No reason specified')}</div>` : ''}
     <div class="appt-detail-status">${appointmentBadges(a)}</div>
 
-    <section class="card">
-      <div class="card-header"><div><h2>Appointment</h2><p>Requested schedule.</p></div></div>
+    <section class="card staff-review-card">
+      <div class="card-header"><div><h2><span>1.</span> Requested date and time</h2></div></div>
       ${renderKeyValue([
-        ['Date', a.confirmed_date ? formatDate(a.confirmed_date, true) : formatDate(a.requested_date, true)],
-        ['Time', a.confirmed_start_time ? `${formatTime(a.confirmed_start_time)} – ${formatTime(a.confirmed_end_time)}` : slotDisplay(config, a.requested_time)]
+        ['Requested date', formatDate(a.requested_date, true)],
+        ['Preferred time', slotDisplay(config, a.requested_time)],
+        ['Submitted', formatDateTime(a.created_at)],
+        ...(a.confirmed_date ? [['Confirmed date', formatDate(a.confirmed_date, true)], ['Confirmed time', `${formatTime(a.confirmed_start_time)} – ${formatTime(a.confirmed_end_time)}`]] : [])
       ])}
+      ${a.reschedule_requested ? `<div class="notice notice-warning">Reschedule requested: ${esc(reschedule.new_date || '')} · ${esc(slotDisplay(config, reschedule.new_time || ''))}${reschedule.reason ? ` · ${esc(reschedule.reason)}` : ''}</div>` : ''}
     </section>
     ${patientCard}
     ${medicalCard}
 
-    <section class="card">
-      <div class="card-header"><div><h2>Documents${pendingDocs ? ` (${pendingDocs} pending)` : ''}</h2><p>Verification status is separate from appointment status and never auto-determines clinical validity.</p></div></div>
-      ${renderTable({
-        columns: [
-          { label: 'Category', render: (d) => esc(prettyDocumentType(d.document_type)) },
-          { label: 'File', render: (d) => esc(d.file_name) },
-          { label: 'Status', render: (d) => renderDocumentStatus(d) },
-          { label: 'Reviewer', render: (d) => esc(d.reviewer_name || '—') },
-          { label: 'Actions', render: (d) => `<button type="button" class="btn btn-secondary btn-small" data-doc-preview="${esc(d.document_id)}">Preview</button> <button type="button" class="btn btn-ghost btn-small" data-doc-download="${esc(d.document_id)}">Download</button> <button type="button" class="btn btn-secondary btn-small" data-doc-verify="${esc(d.document_id)}">Verify</button>` }
-        ],
-        rows: detail.documents || [],
-        emptyTitle: 'No documents returned',
-        emptyMessage: 'No current documents were returned for this authorized appointment record.'
-      })}
+    <section class="card staff-review-card">
+      <div class="card-header"><div><h2><span>4.</span> Submitted documents${pendingDocs ? ` (${pendingDocs} pending)` : ''}</h2><p>Select Preview to check each file before deciding. Verification is a separate action.</p></div></div>
+      <div class="staff-review-documents">
+        <div>${renderTable({
+          columns: [
+            { label: 'Category', render: (d) => esc(prettyDocumentType(d.document_type)) },
+            { label: 'File', render: (d) => esc(d.file_name) },
+            { label: 'Status', render: (d) => renderDocumentStatus(d) },
+            { label: 'Actions', render: (d) => `<button type="button" class="btn btn-secondary btn-small" data-doc-preview="${esc(d.document_id)}">Preview</button> <button type="button" class="btn btn-ghost btn-small" data-doc-download="${esc(d.document_id)}">Download</button> <button type="button" class="btn btn-secondary btn-small" data-doc-verify="${esc(d.document_id)}">Verify</button>` }
+          ], rows: detail.documents || [], emptyTitle: 'No documents returned', emptyMessage: 'No documents were returned for this appointment.'
+        })}</div>
+        <div class="staff-review-preview"><h3 data-preview-title>Document preview</h3><div class="staff-review-preview-body" data-preview-body><p>Select a document to preview it here.</p></div><p class="field-hint">Private preview links expire after 60 seconds. Select Preview again to refresh.</p></div>
+      </div>
     </section>
 
-    <section class="card">
-      <div class="card-header"><div><h2>Other actions</h2><p>Open an action to use it.</p></div></div>
-      <details class="action-accordion">
-        <summary>Set status</summary>
-        <form id="status-form" class="stack-form" novalidate><div class="form-grid">
-          ${selectField({ name: 'status', label: 'Set status', options: ['Pending', 'Under Review', 'Rejected'], required: true })}
-          ${textareaField({ name: 'remarks', label: 'Remarks', required: false, placeholder: 'Required when rejecting', rows: 2 })}
-        </div><div class="form-actions"><button type="button" class="btn btn-primary" data-set-status>Apply status</button></div></form>
-      </details>
-      <details class="action-accordion">
-        <summary>Request document correction</summary>
-        <form id="correction-form" novalidate><div class="form-grid">
-          ${selectField({ name: 'document_type', label: 'Document category', options: (config.required_document_types || []).map((t) => ({ value: t, label: prettyDocumentType(t) })), required: true })}
-          ${textareaField({ name: 'notes', label: 'Correction notes', required: true, rows: 2 })}
-        </div><div class="form-actions"><button type="button" class="btn btn-secondary" data-request-correction>Request document correction</button></div></form>
-      </details>
+    ${a.reschedule_requested || cancellation?.status === 'Pending' ? `<section class="card"><div class="card-header"><div><h2>Pending requests</h2><p>Review the patient's request before deciding.</p></div></div>
       ${a.reschedule_requested ? `<details class="action-accordion"><summary>Process reschedule</summary>
         <form id="reschedule-process-form" novalidate><div class="form-grid">
           ${selectField({ name: 'action', label: 'Reschedule action', options: [{ value: 'approve', label: 'Approve' }, { value: 'deny', label: 'Deny' }], required: true })}
@@ -259,87 +246,121 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
           ${textareaField({ name: 'remarks', label: 'Staff remarks', required: false, rows: 2 })}
         </div><div class="form-actions"><button type="button" class="btn btn-secondary" data-process-cancellation>Process cancellation</button></div></form>
       </details>` : ''}
-      <details class="action-accordion">
-        <summary>Attendance and session</summary>
-        <form id="attendance-form" novalidate><div class="form-grid">
-          ${selectField({ name: 'attendance_flag', label: 'Attendance outcome', options: ['Scheduled', 'Attended', { value: 'No-Show', label: 'Missed' }, { value: 'Cancelled', label: 'Cancelled' }], value: a.attendance_flag || 'Scheduled', required: true })}
-          ${textareaField({ name: 'remarks', label: 'Remarks', required: false, rows: 2 })}
-        </div><div class="form-actions"><button type="button" class="btn btn-secondary" data-record-attendance>Record attendance</button><button type="button" class="btn btn-primary" data-record-session>Record dialysis session</button></div></form>
-      </details>
-      <details class="action-accordion">
-        <summary>Status history</summary>
-        ${renderTimeline(a.status_history || [])}
-      </details>
-    </section>`;
+    </section>` : ''}`;
 
   const modal = openModal({
     title: `Appointment ${shortId(a.appointment_id)}`,
-    subtitle: 'Staff operational record',
+    subtitle: 'Review the request, then confirm or reject it.',
     size: 'large',
     content,
     actions: []
   });
 
+  modal.dialog.classList.add('staff-appointment-review', 'ad-modal', 'staff-summary-modal');
+  const summaryHead = document.createElement('div');
+  summaryHead.className = 'ad-head';
+  summaryHead.innerHTML = `<div class="ad-head-top"><div><p class="ad-kicker">Appointment · Ref ${esc(shortId(a.appointment_id))}</p><h2 class="ad-title">${esc(formatDate(a.confirmed_date || a.requested_date, true))}</h2><p class="ad-sub">${esc(p.full_name || 'Patient')} · ${esc(a.confirmed_start_time ? `${formatTime(a.confirmed_start_time)} – ${formatTime(a.confirmed_end_time)}` : slotDisplay(config, a.requested_time))}</p></div><div class="ad-head-right">${a.is_cancelled ? badge('Cancelled', 'danger') : badge(a.appointment_status)}<button type="button" class="ad-close" aria-label="Close appointment">×</button></div></div>`;
+  summaryHead.querySelector('.ad-close').addEventListener('click', () => modal.close());
+  modal.dialog.insertBefore(summaryHead, modal.dialog.querySelector('.modal-header'));
+  $('[data-review-back]', modal.body)?.addEventListener('click', () => modal.close());
+
   function openConfirmDialog() {
+    const today = manilaTodayISO();
+    const horizon = addDays(today, 28);
+    const initialStart = a.requested_date >= today && a.requested_date <= horizon ? a.requested_date : today;
     const dialog = openModal({
-      title: 'Confirm appointment',
-      subtitle: `${p.full_name || ''} · ${shortId(a.appointment_id)}`,
-      size: 'medium',
-      content: `<form id="decide-confirm-form" novalidate><div class="form-grid">
+      title: `Confirm appointment ${shortId(a.appointment_id)}`,
+      subtitle: `${p.full_name || ''} · requested ${formatDate(a.requested_date, true)}`,
+      size: 'large',
+      content: `<p class="inline-note">Confirm the requested schedule with the patient. If it changes, record their agreement in staff remarks. Machine status does not guarantee availability for the selected slot; capacity is checked on confirmation.</p>
+        <form id="decide-confirm-form" novalidate><h3>Assign machine</h3><div class="form-grid staff-review-three">
         ${selectField({ name: 'machine_id', label: 'Dialysis machine', options: machineOptions, required: true })}
         ${inputField({ name: 'confirmed_date', label: 'Confirmed date', type: 'date', value: a.confirmed_date || a.requested_date, required: true })}
         ${selectField({ name: 'slot_id', label: 'Confirmed time slot', options: slotOptions, value: a.requested_time, required: true })}
         ${textareaField({ name: 'remarks', label: 'Staff remarks', required: false, rows: 2, className: 'span-2' })}
-      </div></form>`,
-      actions: []
+        </div><section class="staff-recurring-panel"><h3>Recurring requests</h3><p>Optional. Confirm the schedule with the patient before generating requests. These are pending requests, not confirmed sessions.</p>
+        ${checkboxField({ name: 'generate_recurring', label: 'Generate recurring requests after confirmation' })}
+        <div data-recurring-fields hidden><p class="field-hint">Changing the verified schedule may withdraw existing future pending recurring requests. Dates shown are candidates; conflicts and capacity are checked by the server.</p>
+        <fieldset class="staff-recurring-days"><legend>Recurring days</legend>${configOperatingDays(config).map((day) => `<label><input type="checkbox" name="recurring_days" value="${esc(WEEKDAY_NAMES[day])}" ${(m.recurring_days || []).includes(WEEKDAY_NAMES[day]) ? 'checked' : ''}> ${esc(WEEKDAY_NAMES[day].slice(0, 3))}</label>`).join('')}</fieldset>
+        <div class="form-grid staff-review-three">
+          ${selectField({ name: 'recurring_time', label: 'Preferred time', options: slotOptions, value: m.preferred_time || a.requested_time })}
+          ${inputField({ name: 'recurring_start', label: 'Start date', type: 'date', value: initialStart })}
+          ${inputField({ name: 'recurring_end', label: 'End date (within 4 weeks)', type: 'date', value: horizon })}
+        </div>${checkboxField({ name: 'schedule_verified', label: 'I verified these recurring days and time with the patient.' })}
+        <div data-recurring-preview class="staff-recurring-preview" aria-live="polite"></div></div></section></form>`, actions: [], dismissible: false
     });
+    const form = $('#decide-confirm-form', dialog.body);
+    const recurringFields = $('[data-recurring-fields]', form);
+    const refreshPreview = () => {
+      const enabled = form.querySelector('[name="generate_recurring"]').checked;
+      recurringFields.hidden = !enabled;
+      if (!enabled) return;
+      const days = [...form.querySelectorAll('[name="recurring_days"]:checked')].map((field) => field.value);
+      const dates = recurringPreviewDates(form.querySelector('[name="recurring_start"]').value, form.querySelector('[name="recurring_end"]').value, days, today);
+      $('[data-recurring-preview]', form).innerHTML = dates.length ? `<strong>Candidate dates: ${dates.length}</strong><div>${dates.map((date) => `<span>${esc(formatDate(date))}</span>`).join('')}</div>` : '<p class="field-hint">Select days and a valid date range within the next four weeks.</p>';
+    };
+    form.addEventListener('change', refreshPreview);
+    refreshPreview();
+    let submitting = false;
     dialog.setActions([
-      { label: 'Back', class: 'btn-secondary' },
-      { label: 'Confirm and assign machine', class: 'btn-primary', close: false, onClick: async () => {
-        const form = $('#decide-confirm-form', dialog.body);
-        if (!validateForm(form)) return false;
+      { label: 'Cancel', class: 'btn-secondary' },
+      { label: 'Confirm appointment', class: 'btn-primary', close: false, onClick: async () => {
+        if (submitting || !validateForm(form)) return false;
         const data = formData(form);
         const slot = slots.find((sl) => sl.id === data.slot_id);
         if (!slot) { setFormMessage(form, 'Select a configured time slot.', 'error'); return false; }
-        await rpc('assign_machine_and_confirm_appointment', {
-          p_appointment_id: a.appointment_id,
-          p_machine_id: data.machine_id,
-          p_confirmed_date: data.confirmed_date,
-          p_start_time: slot.start_time,
-          p_end_time: slot.end_time,
-          p_remarks: String(data.remarks || '').trim() || null,
-          p_slot_id: slot.id
-        });
-        toast('Appointment confirmed and machine assigned.', 'success');
-        dialog.close();
-        modal.close();
-        await reload();
+        if ((data.confirmed_date !== a.requested_date || data.slot_id !== a.requested_time) && !String(data.remarks || '').trim()) { setFormMessage(form, 'Record the patient’s agreement in staff remarks when confirming a different schedule.', 'error'); return false; }
+        const days = data.recurring_days == null ? [] : Array.isArray(data.recurring_days) ? data.recurring_days : [data.recurring_days];
+        if (data.generate_recurring && (!data.schedule_verified || !days.length || !data.recurring_time || !recurringPreviewDates(data.recurring_start, data.recurring_end, days, today).length)) {
+          setFormMessage(form, 'Verify the recurring schedule with the patient and select valid days, time and dates within four weeks.', 'error'); return false;
+        }
+        submitting = true;
+        const buttons = [...dialog.footer.querySelectorAll('button')];
+        buttons.forEach((button) => { button.disabled = true; });
+        try {
+          await rpc('assign_machine_and_confirm_appointment', { p_appointment_id: a.appointment_id, p_machine_id: data.machine_id,
+            p_confirmed_date: data.confirmed_date, p_start_time: slot.start_time, p_end_time: slot.end_time,
+            p_remarks: String(data.remarks || '').trim() || null, p_slot_id: slot.id });
+        } catch (error) { setFormMessage(form, error.message || 'Unable to confirm this appointment.', 'error'); submitting = false; buttons.forEach((button) => { button.disabled = false; }); return false; }
+        let message = 'Appointment confirmed and machine assigned.';
+        let type = 'success';
+        if (data.generate_recurring) {
+          try {
+            const result = await rpc('generate_recurring_appointments', { p_patient_id: a.patient_id, p_recurring_days: days, p_preferred_time: data.recurring_time, p_start_date: data.recurring_start, p_end_date: data.recurring_end });
+            message += ` Generated ${Array.isArray(result.generated) ? result.generated.length : 0} pending recurring request(s); skipped ${Array.isArray(result.skipped) ? result.skipped.length : 0}${result.schedule_changed ? `; withdrew ${Number(result.superseded || 0)} earlier pending request(s)` : ''}.`;
+          } catch (error) { type = 'error'; message += ` Recurring request generation could not be verified: ${error.message || 'unknown error'}. The appointment is confirmed. Check existing recurring requests before trying again.`; }
+        }
+        dialog.close(); modal.close();
+        try { await reload(); } catch { message += ' Refresh the appointment list to see the latest status.'; }
+        toast(message, type);
+        return false;
       } }
     ]);
   }
 
   function openRejectDialog() {
     const dialog = openModal({
-      title: 'Reject appointment',
-      subtitle: `${p.full_name || ''} · ${shortId(a.appointment_id)}`,
+      title: `Reject appointment ${shortId(a.appointment_id)}`,
+      subtitle: `${p.full_name || ''} · ${formatDate(a.requested_date, true)} · ${slotDisplay(config, a.requested_time)}`,
       size: 'medium',
       content: `<form id="decide-reject-form" novalidate><div class="form-grid">
-        ${textareaField({ name: 'remarks', label: 'Reason for rejection', required: true, rows: 3, placeholder: 'Required when rejecting', className: 'span-2' })}
-      </div></form>`,
+        ${textareaField({ name: 'remarks', label: 'Reason for rejection', required: true, rows: 3, placeholder: 'Write why this appointment is rejected', className: 'span-2' })}
+      </div><p class="field-hint">A note is required before the appointment can be rejected.</p></form>`,
       actions: []
     });
     dialog.setActions([
-      { label: 'Back', class: 'btn-secondary' },
+      { label: 'Cancel', class: 'btn-secondary' },
       { label: 'Reject appointment', class: 'btn-danger', close: false, onClick: async () => {
         const form = $('#decide-reject-form', dialog.body);
         if (!validateForm(form)) return false;
         const reason = String(formData(form).remarks || '').trim();
         if (!reason) { setFormMessage(form, 'A reason is required when rejecting an appointment.', 'error'); return false; }
-        await rpc('set_appointment_status', { p_appointment_id: a.appointment_id, p_status: 'Rejected', p_remarks: reason });
-        toast('Appointment rejected.', 'success');
+        try { await rpc('set_appointment_status', { p_appointment_id: a.appointment_id, p_status: 'Rejected', p_remarks: reason }); }
+        catch (error) { setFormMessage(form, error.message || 'Unable to reject this appointment.', 'error'); return false; }
         dialog.close();
         modal.close();
         await reload();
+        toast('Appointment rejected.', 'success');
       } }
     ]);
   }
@@ -352,27 +373,6 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
     : [{ label: 'Close', class: 'btn-secondary' }]);
 
   const reloadAndClose = async () => { modal.close(); await reload(); };
-  $('[data-set-status]', modal.body)?.addEventListener('click', async (event) => {
-    const form = $('#status-form', modal.body);
-    if (!validateForm(form)) return;
-    const data = formData(form);
-    if (data.status === 'Rejected' && !String(data.remarks || '').trim()) { setFormMessage(form, 'A reason is required when rejecting an appointment.', 'error'); return; }
-    await withButton(event.currentTarget, async () => {
-      await rpc('set_appointment_status', { p_appointment_id: a.appointment_id, p_status: data.status, p_remarks: String(data.remarks || '').trim() || null });
-      toast('Appointment status updated.', 'success');
-      await reloadAndClose();
-    }, { label: 'Saving…' });
-  });
-  $('[data-request-correction]', modal.body)?.addEventListener('click', async (event) => {
-    const form = $('#correction-form', modal.body);
-    if (!validateForm(form)) return;
-    const data = formData(form);
-    await withButton(event.currentTarget, async () => {
-      await rpc('request_document_correction', { p_appointment_id: a.appointment_id, p_document_type: data.document_type, p_notes: String(data.notes || '').trim() });
-      toast('Document correction requested. Appointment remains Under Review.', 'success');
-      await reloadAndClose();
-    }, { label: 'Requesting…' });
-  });
   $('[data-process-reschedule]', modal.body)?.addEventListener('click', async (event) => {
     const form = $('#reschedule-process-form', modal.body);
     if (!validateForm(form)) return;
@@ -399,20 +399,25 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
       await reloadAndClose();
     }, { label: 'Processing…' });
   });
-  $('[data-record-attendance]', modal.body)?.addEventListener('click', async (event) => {
-    const form = $('#attendance-form', modal.body);
-    if (!validateForm(form)) return;
-    const data = formData(form);
-    await withButton(event.currentTarget, async () => {
-      await rpc('record_appointment_attendance', { p_appointment_id: a.appointment_id, p_attendance_flag: data.attendance_flag, p_remarks: String(data.remarks || '').trim() || null });
-      toast('Attendance outcome recorded.', 'success');
-      await reloadAndClose();
-    }, { label: 'Recording…' });
-  });
-  $('[data-record-session]', modal.body)?.addEventListener('click', async () => { await openRecordSessionModal(a, api, reload); });
+  let previewSequence = 0;
   $$('[data-doc-preview]', modal.body).forEach((button) => button.addEventListener('click', async () => {
     const doc = (detail.documents || []).find((d) => d.document_id === button.dataset.docPreview);
-    if (doc) await openDocument(doc, 'preview');
+    if (!doc) return;
+    const title = $('[data-preview-title]', modal.body), preview = $('[data-preview-body]', modal.body);
+    const sequence = ++previewSequence;
+    title.textContent = `Preview: ${prettyDocumentType(doc.document_type)}`;
+    preview.textContent = 'Loading secure preview…';
+    try {
+      const url = await signedDocumentUrl(doc);
+      if (!modal.dialog.open || sequence !== previewSequence) return;
+      const element = document.createElement(String(doc.mime_type || '').startsWith('image/') ? 'img' : 'iframe');
+      element.referrerPolicy = 'no-referrer';
+      element.src = url;
+      if (element.tagName === 'IMG') element.alt = `Preview of ${doc.file_name || 'document'}`;
+      else element.title = `Preview of ${doc.file_name || 'document'}`;
+      preview.replaceChildren(element);
+    } catch (error) { if (sequence === previewSequence && modal.dialog.open) preview.textContent = error.message || 'Unable to open this private document.'; }
+
   }));
   $$('[data-doc-download]', modal.body).forEach((button) => button.addEventListener('click', async () => {
     const doc = (detail.documents || []).find((d) => d.document_id === button.dataset.docDownload);
@@ -420,7 +425,7 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
   }));
   $$('[data-doc-verify]', modal.body).forEach((button) => button.addEventListener('click', async () => {
     const doc = (detail.documents || []).find((d) => d.document_id === button.dataset.docVerify);
-    if (doc) await openVerifyDocumentModal(doc, api, reload);
+    if (doc) await openVerifyDocumentModal(doc, api, async () => { modal.close(); await reload(); await openStaffAppointmentDetail(appointmentId, api, reload); });
   }));
   $('[data-email-patient-appt]', modal.body)?.addEventListener('click', () => {
     openComposeEmailModal({
@@ -447,7 +452,7 @@ async function renderDashboard(container, api) {
     .slice(0, 10);
   const requestLabel = (a) => (a.cancellation_request?.status === 'Pending' ? 'Cancellation requested' : a.reschedule_requested ? 'Reschedule requested' : 'New request');
   container.innerHTML = `
-    ${renderSectionHeader({ eyebrow: 'Staff Panel', title: 'Dashboard', subtitle: `Good day, ${api.context.displayName}. Appointment requests and document verification.` })}
+    ${renderSectionHeader({ eyebrow: 'Staff', title: 'Dashboard', subtitle: `Good day, ${api.context.displayName}. Appointment requests and document verification.` })}
     <div class="panel-stack">
       <div class="panel-grid four">
         ${renderStatCard({ label: "Today's appointments", value: stats.todays_appointments ?? 0, note: formatDate(stats.today) })}
@@ -506,13 +511,13 @@ async function renderAppointmentManagement(container, api) {
     return ops.appointments.filter((a) => {
       const patient = ops.patientsById.get(a.patient_id) || {};
       if (state.selectedDate && String(a.requested_date).slice(0, 10) !== state.selectedDate) return false;
-      if (state.status && a.appointment_status !== state.status) return false;
+      if (state.status && (a.is_cancelled ? 'Cancelled' : a.appointment_status) !== state.status) return false;
       const requestDay = String(a.requested_date).slice(0, 10);
       if (state.thisWeek && (requestDay < weekStart || requestDay > weekEnd)) return false;
       if (state.quick === 'needs' && (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status))) return false;
       if (state.quick === 'reschedule' && !a.reschedule_requested) return false;
-      if (state.quick === 'cancellation' && a.cancellation_request?.status !== 'Pending') return false;
-      if (state.quick === 'confirmed' && a.appointment_status !== 'Confirmed') return false;
+      if (state.quick === 'cancellation' && !a.is_cancelled && a.cancellation_request?.status !== 'Pending') return false;
+      if (state.quick === 'confirmed' && (a.is_cancelled || a.appointment_status !== 'Confirmed')) return false;
       if (state.quick === 'completed' && a.attendance_flag !== 'Attended') return false;
       if (!needle) return true;
       const haystack = `${a.appointment_id} ${patient.full_name || ''} ${patient.email || ''} ${a.appointment_status} ${a.requested_date} ${formatDate(a.requested_date, true)} ${formatDate(a.requested_date)} ${a.requested_time} ${slotDisplay(ops.config, a.requested_time)}`.toLowerCase();
@@ -552,7 +557,7 @@ async function renderAppointmentManagement(container, api) {
       needs: all.filter((a) => !a.is_cancelled && ['Pending', 'Under Review'].includes(a.appointment_status)).length,
       reschedule: all.filter((a) => a.reschedule_requested).length,
       cancellation: all.filter((a) => a.cancellation_request?.status === 'Pending').length,
-      confirmed: all.filter((a) => a.appointment_status === 'Confirmed').length,
+      confirmed: all.filter((a) => !a.is_cancelled && a.appointment_status === 'Confirmed').length,
       completed: all.filter((a) => a.attendance_flag === 'Attended').length
     };
     const filtered = filteredAppointments().sort(byOldestFirst);
@@ -560,13 +565,13 @@ async function renderAppointmentManagement(container, api) {
     state.page = Math.min(Math.max(1, state.page), pages);
     const start = (state.page - 1) * APPT_PAGE_SIZE;
     const rows = filtered.slice(start, start + APPT_PAGE_SIZE);
-    const pills = [['', 'All requests', counts.all], ['needs', 'Needs action', counts.needs], ['reschedule', 'Reschedule', counts.reschedule], ['cancellation', 'Cancellation', counts.cancellation], ['confirmed', 'Confirmed', counts.confirmed], ['completed', 'Completed', counts.completed]];
+    const pills = [['', 'All requests', counts.all], ['needs', 'Needs action', counts.needs], ['reschedule', 'Reschedule', counts.reschedule], ['cancellation', 'Cancellations', counts.cancellation], ['confirmed', 'Confirmed', counts.confirmed], ['completed', 'Completed', counts.completed]];
     const today = manilaTodayISO();
     const hasFilters = Boolean(state.quick || state.search || state.status || state.selectedDate || state.thisWeek);
     const dayCount = state.selectedDate ? all.filter((a) => String(a.requested_date).slice(0, 10) === state.selectedDate).length : 0;
 
     container.innerHTML = `
-      ${renderSectionHeader({ eyebrow: 'Staff Panel', title: 'Appointment Management', subtitle: 'Monthly calendar, request list, document verification, rescheduling, cancellation, recurring suggestions and printable records.' })}
+      ${renderSectionHeader({ eyebrow: 'Staff', title: 'Appointment Management', subtitle: 'Monthly calendar, request list, document verification, rescheduling, cancellation, recurring suggestions and printable records.' })}
       <div class="panel-stack">
         <div class="appt-shell">
           <aside class="appt-side">
@@ -699,8 +704,8 @@ async function openMachineModal(machine, api, reload) {
       ${inputField({ name: 'machine_name', label: 'Machine name', value: machine?.machine_name || '', required: true, placeholder: 'e.g. Dialysis Machine 1' })}
       ${selectField({ name: 'machine_status', label: 'Machine status', options: ['Available', 'Occupied', 'Maintenance', 'Offline', 'Unavailable'], value: machine?.machine_status || 'Available', required: true })}
       ${inputField({ name: 'daily_capacity', label: 'Daily capacity', type: 'number', min: '1', value: machine?.daily_capacity ?? 3, required: false })}
-      ${textareaField({ name: 'description', label: 'Description', value: machine?.description || '', required: false, rows: 3, className: 'span-2' })}
-      ${textareaField({ name: 'maintenance_remarks', label: 'Maintenance remarks', value: machine?.maintenance_remarks || '', required: false, rows: 3, className: 'span-2' })}
+      ${isEdit ? textareaField({ name: 'description', label: 'Description', value: machine?.description || '', required: false, rows: 3, className: 'span-2' }) : ''}
+      ${isEdit ? textareaField({ name: 'maintenance_remarks', label: 'Maintenance remarks', value: machine?.maintenance_remarks || '', required: false, rows: 3, className: 'span-2' }) : ''}
       ${checkboxField({ name: 'is_active', label: 'Active machine', checked: machine ? Boolean(machine.is_active) : true })}
     </div></form>`,
     actions: [
@@ -803,7 +808,7 @@ async function renderMachineManagement(container, api) {
     const rows = filtered();
     const tileTone = (m) => !m.is_active || ['Offline', 'Unavailable'].includes(m.machine_status) ? 'is-unavailable' : m.machine_status === 'Maintenance' ? 'is-maintenance' : m.machine_status === 'Occupied' ? 'is-occupied' : '';
     container.innerHTML = `
-      ${renderSectionHeader({ eyebrow: 'Staff Panel', title: 'Machine Management', subtitle: 'DIALYSIS_MACHINES and MACHINE_SLOTS drive real capacity. Staff assigns machines; patients never do.', actions: `<button type="button" class="btn btn-primary" data-add-machine>Register machine</button>` })}
+      ${renderSectionHeader({ eyebrow: 'Staff', title: 'Machine Management', subtitle: 'DIALYSIS_MACHINES and MACHINE_SLOTS drive real capacity. Staff assigns machines; patients never do.', actions: `<button type="button" class="btn btn-primary" data-add-machine>Register machine</button>` })}
       <div class="panel-stack">
         ${rows.length ? `<div class="machine-grid">${rows.map((m) => `<article class="machine-tile ${tileTone(m)}"><div><strong>${esc(m.machine_code)}</strong><small>${esc(m.machine_name)}</small></div><div class="machine-meta">${badge(m.machine_status)} ${m.is_active ? badge('Active', 'success') : badge('Inactive', 'neutral')}</div><small>${esc(m.daily_capacity)} slots/day</small><div class="inline-actions"><button type="button" class="btn btn-secondary btn-small" data-view-slots="${esc(m.machine_id)}">Slots</button><button type="button" class="btn btn-ghost btn-small" data-edit-machine="${esc(m.machine_id)}">Edit</button></div></article>`).join('')}</div>` : ''}
         <section class="card">
@@ -860,6 +865,7 @@ async function renderPatientRecord(container, api) {
   async function loadRecord() {
     if (!state.patientId) { state.record = null; return; }
     state.record = await rpc('get_patient_record', { p_patient_id: state.patientId });
+    state.record.appointments = (state.record.appointments || []).filter(isStaffVisibleAppointment);
   }
 
   function tabs() {
@@ -882,21 +888,13 @@ async function renderPatientRecord(container, api) {
 
   function overview() {
     const p = state.record.patient || {};
-    const m = state.record.medical_profile || {};
-    return `<div class="panel-stack">
-      <section class="card"><div class="card-header"><div><h2>Patient details</h2><p>Authorized staff view of the patient profile.</p></div></div>
-        ${renderKeyValue([
-          ['Patient ID', shortId(p.patient_id)], ['Full name', p.full_name], ['Email', p.email], ['Account status', p.account_status],
-          ['Date of birth', formatDate(p.date_of_birth)], ['Sex', p.sex_other || p.sex], ['Contact', p.contact_number], ['Address', p.address], ['Municipality', municipalityLabel(p)],
-        ])}
-        ${p.municipality_source === MATCHED_MUNICIPALITY_SOURCE ? municipalityConfirmForm(p) : ''}
-      </section>
-      <section class="card"><div class="card-header"><div><h2>Scheduling</h2><p>Recurring days and preferred shift are set by staff.</p></div></div>
-        ${renderKeyValue([
-          ['Height', m.height ? `${m.height} cm` : null], ['Recurring days', Array.isArray(m.recurring_days) && m.recurring_days.length ? m.recurring_days.join(', ') : null], ['Preferred shift', m.preferred_time ? shiftLabel(m.preferred_time) : null]
-        ])}
-      </section>
-    </div>`;
+    return `<section class="card"><div class="card-header"><div><h2>Patient profile</h2><p>Authorized staff view of the patient profile.</p></div></div>
+      ${renderKeyValue([
+        ['Patient ID', shortId(p.patient_id)], ['Full name', p.full_name], ['Email', p.email], ['Account status', p.account_status],
+        ['Date of birth', formatDate(p.date_of_birth)], ['Sex', p.sex_other || p.sex], ['Contact', p.contact_number], ['Address', p.address], ['Municipality', municipalityLabel(p)]
+      ])}
+      ${p.municipality_source === MATCHED_MUNICIPALITY_SOURCE ? municipalityConfirmForm(p) : ''}
+    </section>`;
   }
 
   function documents() {
@@ -971,14 +969,9 @@ async function renderPatientRecord(container, api) {
   function recordBody() {
     const p = state.record?.patient || {};
     const m = state.record?.medical_profile || {};
-    const initials = String(p.full_name || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
     const appts = [...(state.record?.appointments || [])].sort((a, b) => String(b.requested_date || '').localeCompare(String(a.requested_date || '')) || String(b.created_at || '').localeCompare(String(a.created_at || '')));
     return `<div class="panel-stack pr-popup">
-      <a href="#" class="pr-back" data-record-back>Back to all patients</a>
-      <section class="card pr-patient-card">
-        <div class="pr-patient"><span class="pr-avatar" aria-hidden="true">${esc(initials)}</span><div><h2>${esc(p.full_name || '—')}</h2><p class="field-hint">Patient ID ${esc(shortId(p.patient_id))}</p></div></div>
-        <div class="inline-actions">${p.email ? '<button type="button" class="btn btn-secondary" data-record-email>Email patient</button>' : ''}<button type="button" class="btn btn-primary" data-record-print>Print / PDF</button></div>
-      </section>
+      ${overview()}
       <section class="card">
         <div class="card-header"><div><h2>Medical profile</h2><p>Baseline weight is separate from session weights.</p></div></div>
         ${renderKeyValue([['Diagnosis', m.diagnosis], ['Blood type', m.blood_type], ['Baseline weight', m.weight ? `${m.weight} kg` : null]])}
@@ -1000,8 +993,7 @@ async function renderPatientRecord(container, api) {
           emptyMessage: 'Appointment requests will appear here.'
         })}
       </section>
-      ${tabs()}
-      <div>${state.tab === 'overview' ? overview() : state.tab === 'documents' ? documents() : sessions()}</div>
+      <div class="pr-record-actions"><a href="#" class="pr-back" data-record-back>Back to all patients</a><button type="button" class="btn btn-primary" data-record-print>Print / PDF</button></div>
     </div>`;
   }
 
@@ -1045,8 +1037,14 @@ async function renderPatientRecord(container, api) {
       onClose: closeRecord,
       actions: []
     });
-    recordModal.dialog.classList.add('pr-popup-dialog');
-    bindRecord(recordModal.body);
+    recordModal.dialog.classList.add('pr-popup-dialog', 'staff-appointment-review', 'ad-modal', 'staff-summary-modal');
+    const currentModal = recordModal;
+    const head = document.createElement('div');
+    head.className = 'ad-head';
+    head.innerHTML = `<div class="ad-head-top"><div><p class="ad-kicker">Patient record · ID ${esc(shortId(state.record?.patient?.patient_id))}</p><h2 class="ad-title">${esc(name)}</h2><p class="ad-sub">Patient profile and recent dialysis sessions</p></div><div class="ad-head-right"><button type="button" class="ad-close" aria-label="Close patient record">×</button></div></div>`;
+    head.querySelector('.ad-close').addEventListener('click', () => currentModal.close());
+    currentModal.dialog.insertBefore(head, currentModal.dialog.querySelector('.modal-header'));
+    bindRecord(currentModal.body);
   }
 
   function drawList() {
@@ -1080,7 +1078,7 @@ async function renderPatientRecord(container, api) {
 
   async function render() {
     container.innerHTML = `
-      ${renderSectionHeader({ eyebrow: 'Staff Panel', title: 'Patient Records', subtitle: 'Search a patient, then review medical information, documents, appointments and sessions.' })}
+      ${renderSectionHeader({ eyebrow: 'Staff', title: 'Patient Records', subtitle: 'Search a patient, then review medical information, documents, appointments and sessions.' })}
       <div class="panel-stack">
         <section class="card">
           <div class="card-header"><div><h2>Find a patient</h2></div></div>
@@ -1100,12 +1098,6 @@ async function renderPatientRecord(container, api) {
   function bindRecord(root) {
     const patient = patients.find((p) => p.patient_id === state.patientId);
     $('[data-record-back]', root)?.addEventListener('click', (event) => { event.preventDefault(); recordModal?.close(); });
-    $('[data-record-email]', root)?.addEventListener('click', () => {
-      openComposeEmailModal({
-        ...patientRecordEmailDraft(state.record.patient, api.context.displayName),
-        templates: staffEmailTemplates(api.context.displayName)
-      });
-    });
     $('[data-record-print]', root)?.addEventListener('click', () => printPatientRecordReport(state.record, { preparedBy: api.context.displayName, config }));
     $$('[data-open-appt]', root).forEach((button) => button.addEventListener('click', async () => {
       try { await openStaffAppointmentDetail(button.dataset.openAppt, api, refreshRecord); } catch (error) { toast(error.message, 'error'); }
@@ -1191,17 +1183,6 @@ async function renderPatientRecord(container, api) {
   if (state.patientId) await openRecord(state.patientId, state.tab);
 }
 
-async function renderStaffEmail(container, api) {
-  const client = await getSupabase();
-  const patients = await selectOrThrow(client.from('patients').select('full_name,email').order('full_name')).catch(() => []);
-  const recipients = patients.filter((p) => p.email).map((p) => ({ name: p.full_name || p.email, email: p.email }));
-  await renderEmailWorkspace(container, api, {
-    eyebrow: 'Staff Panel',
-    recipients,
-    templates: staffEmailTemplates(api.context.displayName)
-  });
-}
-
 async function init() {
   const context = await guardRole('staff');
   if (!context.staffId) throw new Error('No active staff record was found for this account.');
@@ -1215,14 +1196,13 @@ async function init() {
       dashboard: { render: renderDashboard },
       'appointment-management': { render: renderAppointmentManagement },
       'machine-management': { render: renderMachineManagement },
-      'patient-record': { render: renderPatientRecord },
-      email: { render: renderStaffEmail }
+      'patient-record': { render: renderPatientRecord }
     }
   });
 }
 
 init().catch((error) => {
   const app = $('#app');
-  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Staff Panel</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
+  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Staff</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
   console.error(error);
 });

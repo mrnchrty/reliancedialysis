@@ -29,6 +29,7 @@
 .auth-sub { color: var(--muted); font-size: 14px; margin: 0 0 .6rem; }
 
 /* Login form */
+.auth-card .auth-welcome { text-align: center; }
 .auth-form { display: flex; flex-direction: column; gap: .8rem; }
 .auth-form .form-field { margin: 0; }
 .auth-form .form-field label { margin: 0 0 6px; }

@@ -1,4 +1,5 @@
-// Patient Panel — Dashboard, Book Appointment wizard/tracker and My Records.
+import { skipBookingDocumentStep } from '../core/booking-steps.js';
+// Patient — Dashboard, Book Appointment wizard/tracker and My Records.
 // All data is read from authorized Supabase records; no sample patient data is used.
 import {
   $, $$, esc, formatDate, formatDateTime, formatTime, formatBytes, shortId, badge,
@@ -14,10 +15,10 @@ import {
 } from '../core/calendar.js';
 import { uploadPatientDocument, openDocument, documentReadiness, renderDocumentStatus, documentMeta, validateUpload, PATIENT_MAX_FILE_SIZE } from '../core/documents.js';
 import {
-  toast, openModal, confirmDialog, renderTable, renderKeyValue, renderTimeline,
+  toast, openModal, renderTable, renderKeyValue, renderTimeline,
   rawHtml, renderSectionHeader, renderStatCard, validateForm, setFormMessage, withButton, showLoading
 } from '../core/ui.js';
-import { printAppointmentReport } from '../core/reports.js';
+import { printPatientAppointmentCard } from '../core/reports.js';
 import { patientMedicalComplete, openRequiredMedicalProfile } from '../core/profile.js';
 
 const ONBOARDING_KEY = 'reliance-onboarding';
@@ -59,8 +60,8 @@ async function loadPatientData(context) {
 }
 
 function appointmentStatusBadges(appt) {
-  const parts = [badge(appt.appointment_status)];
-  if (appt.is_cancelled) parts.push(badge('Cancellation processed', 'danger'));
+  const parts = [appt.is_cancelled ? badge('Cancelled', 'danger') : badge(appt.appointment_status)];
+  if (!appt.is_cancelled && appt.cancellation_request?.status === 'Pending') parts.push(badge('Cancellation pending', 'warning'));
   if (appt.reschedule_requested) parts.push(badge('Reschedule pending', 'warning'));
   if (appt.correction_request && Object.keys(appt.correction_request || {}).length) parts.push(badge('Document correction', 'warning'));
   return parts.join(' ');
@@ -81,6 +82,7 @@ function apptBucket(a) {
 
 function apptNote(a) {
   if (a.is_cancelled) return 'Cancellation processed';
+  if (a.cancellation_request?.status === 'Pending') return 'Cancellation request awaiting staff review';
   const notes = { Pending: 'Awaiting clinic confirmation', 'Under Review': 'Documents under review', Confirmed: 'Confirmed by clinic', Rejected: 'Not approved' };
   return notes[a.appointment_status] || '';
 }
@@ -111,6 +113,10 @@ function bindApptMenus() {
   });
 }
 
+function isCancelledAppointment(a) {
+  return Boolean(a?.is_cancelled) || ['cancelled', 'canceled'].includes(String(a?.appointment_status || '').toLowerCase());
+}
+
 function appointmentTable(appointments, { showActions = true } = {}) {
   return renderTable({
     columns: [
@@ -120,7 +126,7 @@ function appointmentTable(appointments, { showActions = true } = {}) {
       { label: 'Status', render: (a) => appointmentStatusBadges(a) },
       ...(showActions ? [{ label: 'Actions', className: 'actions', render: (a) => `
         <button type="button" class="btn btn-secondary btn-small" data-view="${esc(a.appointment_id)}">View</button>
-        <button type="button" class="btn btn-ghost btn-small" data-print="${esc(a.appointment_id)}">Print</button>
+        ${!isCancelledAppointment(a) ? `<button type="button" class="btn btn-ghost btn-small" data-print="${esc(a.appointment_id)}">Print</button>` : ''}
         ${!a.is_cancelled && a.appointment_status !== 'Rejected' ? `<button type="button" class="btn btn-ghost btn-small" ${isUnconfirmed(a) ? `data-change="${esc(a.appointment_id)}">Change date` : `data-reschedule="${esc(a.appointment_id)}">Reschedule`}</button><button type="button" class="btn btn-ghost btn-small" data-cancel="${esc(a.appointment_id)}">Cancel</button>` : ''}
       ` }] : [])
     ],
@@ -155,15 +161,21 @@ function adTimestamp(value) {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value));
 }
 
+// Keep the stored audit event intact while speaking directly to the patient.
+function patientHistoryText(value) {
+  if (/^(appointment )?cancell?ed by patient$/i.test(String(value || '').trim()) || /^patient cancell?ed the appointment\.?$/i.test(String(value || '').trim())) return 'You cancelled this request.';
+  return value || '';
+}
+
 function adHistoryHtml(entries = []) {
   if (!entries.length) return '<p class="ad-muted">No status changes recorded yet.</p>';
   const ordered = [...entries].sort((x, y) => new Date(y.timestamp || 0) - new Date(x.timestamp || 0));
   return `<ol class="ad-timeline">${ordered.map((entry, i) => `<li>
     <span class="ad-tl-dot${i === 0 ? ' is-current' : ''}" aria-hidden="true"></span>
     <div class="ad-tl-body">
-      <div class="ad-tl-title"><strong>${esc(entry.status || entry.event_type || 'Update')}</strong>${i === 0 ? '<span class="ad-tag">Current</span>' : ''}</div>
-      <p class="ad-muted">${esc([entry.event_type && entry.event_type !== entry.status ? entry.event_type : '', adTimestamp(entry.timestamp)].filter(Boolean).join(' · '))}</p>
-      ${entry.remarks ? `<p class="ad-muted">${esc(entry.remarks)}</p>` : ''}
+      <div class="ad-tl-title"><strong>${esc(patientHistoryText(entry.status || entry.event_type || 'Update'))}</strong>${i === 0 ? '<span class="ad-tag">Current</span>' : ''}</div>
+      <p class="ad-muted">${esc([entry.event_type && entry.event_type !== entry.status ? patientHistoryText(entry.event_type) : '', adTimestamp(entry.timestamp)].filter(Boolean).join(' · '))}</p>
+      ${entry.remarks ? `<p class="ad-muted">${esc(patientHistoryText(entry.remarks))}</p>` : ''}
     </div>
   </li>`).join('')}</ol>`;
 }
@@ -252,17 +264,21 @@ async function openAppointmentDetail(appointmentId, api) {
     content,
     actions: [
       { label: 'Close', class: 'btn-secondary' },
-      {
+      ...(!isCancelledAppointment(a) ? [{
         label: 'Print / PDF', class: 'btn-secondary', close: false,
-        onClick: async () => { printAppointmentReport(detail, { preparedBy: api.context.displayName }); return false; }
-      },
+        onClick: async () => {
+          const latest = await rpc('get_appointment_detail', { p_appointment_id: a.appointment_id });
+          if (isCancelledAppointment(latest?.appointment)) { toast('This appointment has been cancelled and cannot be printed.', 'error'); return false; }
+          printPatientAppointmentCard(latest); return false;
+        }
+      }] : []),
       ...(!a.is_cancelled && a.appointment_status !== 'Rejected' ? [
         {
           label: isUnconfirmed(a) ? 'Change date' : 'Request reschedule', class: 'btn-secondary', close: false,
           onClick: async (apiModal) => { apiModal.close(); await openRescheduleModal(a, api, { mode: isUnconfirmed(a) ? 'change' : 'reschedule' }); return false; }
         },
         {
-          label: 'Request cancellation', class: 'btn-danger', close: false,
+          label: 'Cancel appointment', class: 'btn-danger', close: false,
           onClick: async (apiModal) => { apiModal.close(); await requestCancellation(a, api); return false; }
         }
       ] : [])
@@ -422,15 +438,18 @@ async function openRescheduleModal(appointment, api, { mode = 'reschedule' } = {
       </div>`;
     $('[data-rs-cancel]', modal.footer).addEventListener('click', () => modal.close());
     $('[data-rs-submit]', modal.footer)?.addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const originalLabel = button.textContent;
+      button.disabled = true;
+      button.textContent = 'Submitting…';
+      $('.rs-error', modal.body)?.remove();
       try {
-        await withButton(event.currentTarget, async () => {
           if (isChange) {
             await rpc('change_request_date', {
               p_appointment_id: appointment.appointment_id,
               p_new_date: state.selectedDate,
               p_new_time: state.selectedSlot
             });
-            toast('Your requested date has been changed.', 'success');
           } else {
             await rpc('request_reschedule', {
               p_appointment_id: appointment.appointment_id,
@@ -438,13 +457,28 @@ async function openRescheduleModal(appointment, api, { mode = 'reschedule' } = {
               p_new_time: state.selectedSlot,
               p_reason: null
             });
-            toast('Reschedule request submitted for staff review.', 'success');
           }
-          modal.close();
+          // Keep the result in the same dialog so patients can see what happened.
+          // A request for a confirmed appointment is not itself a confirmation.
+          const heading = isChange ? 'Requested date changed' : 'Reschedule request sent';
+          const message = isChange
+            ? 'Your appointment is still a request. Staff must confirm it before it is scheduled.'
+            : 'Staff will review your request. Your current appointment remains active until the change is approved.';
+          modal.body.innerHTML = `<div class="state-card state-success" role="status" tabindex="-1"><span class="state-icon" aria-hidden="true">✓</span><h3>${esc(heading)}</h3><p>${esc(message)}</p></div>`;
+          modal.footer.innerHTML = '<button type="button" class="btn btn-primary" data-rs-done>Done</button>';
+          $('[data-rs-done]', modal.footer).addEventListener('click', () => modal.close());
+          $('.state-success', modal.body)?.focus();
+          // Refresh the underlying appointment list even if the patient closes the dialog.
           api.refresh();
-        }, { label: 'Submitting…' });
-      } catch {
-        // withButton has already shown the error message.
+      } catch (error) {
+        const notice = document.createElement('div');
+        notice.className = 'form-message form-message-error rs-error';
+        notice.setAttribute('role', 'alert');
+        notice.textContent = error instanceof Error ? error.message : 'Unable to submit your request. Please try again.';
+        modal.body.prepend(notice);
+      } finally {
+        button.disabled = false;
+        button.textContent = originalLabel;
       }
     });
   }
@@ -454,21 +488,51 @@ async function openRescheduleModal(appointment, api, { mode = 'reschedule' } = {
 }
 
 async function requestCancellation(appointment, api) {
-  const result = await confirmDialog({
-    title: 'Request cancellation?',
-    message: `Request cancellation for appointment ${shortId(appointment.appointment_id)} on ${formatDate(appointment.requested_date, true)}? This preserves the appointment history and notifies staff. Capacity is released only when staff processes the request.`,
-    confirmLabel: 'Request cancellation',
-    danger: true,
-    requireText: true
+  const modal = openModal({
+    title: 'Cancel appointment',
+    subtitle: `Appointment ${shortId(appointment.appointment_id)} · ${formatDate(appointment.confirmed_date || appointment.requested_date, true)}`,
+    size: 'small',
+    content: `<p>Are you sure you want to cancel this appointment? It will be cancelled immediately and remain in your appointment history.</p>
+      <div class="form-field"><label for="cancellation-reason">Reason <span class="optional">Optional</span></label><textarea id="cancellation-reason" rows="3" placeholder="Add a reason"></textarea></div>`,
+    actions: []
   });
-  if (!result?.confirmed) return;
-  try {
-    await rpc('request_cancellation', { p_appointment_id: appointment.appointment_id, p_reason: result.note || null });
-    toast('Cancellation request submitted for staff processing.', 'success');
-    api.refresh();
-  } catch (error) {
-    toast(error.message, 'error');
-  }
+  modal.setActions([
+    { label: 'Keep appointment', class: 'btn-secondary' },
+    { label: 'Submit cancellation', class: 'btn-danger', close: false, onClick: async () => {
+      const buttons = Array.from(modal.footer.querySelectorAll('button'));
+      buttons.forEach((button) => { button.disabled = true; });
+      try {
+        const reason = $('#cancellation-reason', modal.body)?.value?.trim() || null;
+        const result = await rpc('request_cancellation', { p_appointment_id: appointment.appointment_id, p_reason: reason });
+        // The live system and demo may use different cancellation policies.
+        // Read the resulting appointment rather than assuming cancellation is immediate.
+        let updated = result?.appointment || result;
+        try { updated = (await rpc('get_appointment_detail', { p_appointment_id: appointment.appointment_id }))?.appointment || updated; } catch { /* show a neutral result below */ }
+        const cancelled = updated?.is_cancelled === true || ['cancelled', 'canceled'].includes(String(updated?.status || '').toLowerCase());
+        const pending = String(updated?.cancellation_request?.status || updated?.status || '').toLowerCase() === 'pending';
+        const heading = cancelled ? 'Appointment cancelled' : pending ? 'Cancellation request sent' : 'Cancellation submitted';
+        const message = cancelled ? 'Your appointment has been cancelled.' : pending
+          ? 'Your request is waiting for staff review. Your appointment remains active until the cancellation is processed.'
+          : 'Check your appointment status for the result, or contact the clinic if you need help.';
+        modal.setContent(`<div class="state-card state-success" role="status" tabindex="-1"><span class="state-icon" aria-hidden="true">✓</span><h3>${esc(heading)}</h3><p>${esc(message)}</p></div>`);
+        modal.setActions([{ label: 'Done', class: 'btn-primary' }]);
+        $('.state-success', modal.body)?.focus();
+        api.refresh();
+      } catch (error) {
+        let notice = $('.cancellation-error', modal.body);
+        if (!notice) {
+          notice = document.createElement('div');
+          notice.className = 'form-message form-message-error cancellation-error';
+          notice.setAttribute('role', 'alert');
+          modal.body.prepend(notice);
+        }
+        notice.textContent = error instanceof Error ? error.message : 'Unable to submit cancellation. Please try again.';
+      } finally {
+        buttons.forEach((button) => { button.disabled = false; });
+      }
+      return false;
+    } }
+  ]);
 }
 
 function bindAppointmentActions(container, appointments, api) {
@@ -479,7 +543,8 @@ function bindAppointmentActions(container, appointments, api) {
   $$('[data-print]', container).forEach((button) => button.addEventListener('click', async () => {
     try {
       const detail = await rpc('get_appointment_detail', { p_appointment_id: button.dataset.print });
-      printAppointmentReport(detail, { preparedBy: api.context.displayName });
+      if (isCancelledAppointment(detail?.appointment)) { toast('This appointment has been cancelled and cannot be printed.', 'error'); return; }
+      printPatientAppointmentCard(detail);
     } catch (error) { toast(error.message, 'error'); }
   }));
   $$('[data-reschedule]', container).forEach((button) => button.addEventListener('click', async () => {
@@ -608,7 +673,7 @@ async function renderDashboard(container, api) {
     .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
     .slice(0, 3);
   const updatesHtml = updates.length
-    ? updates.map((u) => `<div class="pd-update"><strong>${esc(u.event_type || u.status || 'Update')}</strong><p>${esc(u.remarks || '')}</p><small>${esc(formatDateTime(u.timestamp))}</small></div>`).join('')
+    ? updates.map((u) => `<div class="pd-update"><strong>${esc(patientHistoryText(u.event_type || u.status || 'Update'))}</strong><p>${esc(patientHistoryText(u.remarks))}</p><small>${esc(formatDateTime(u.timestamp))}</small></div>`).join('')
     : '<div class="empty-inline">No updates yet.</div>';
 
   // Latest session.
@@ -725,7 +790,8 @@ function appointmentTracker(appt, config, data = {}) {
   const notices = `${cancelled ? '<div class="notice notice-warning">This appointment was cancelled.</div>' : ''}
     ${rejected ? '<div class="notice notice-warning">This request was not approved. You can submit a new request.</div>' : ''}
     ${appt.reschedule_requested ? '<div class="notice notice-info">A reschedule request is pending staff review.</div>' : ''}
-    ${appt.confirmed_date ? `<div class="notice notice-success">Confirmed for <strong>${esc(formatDate(appt.confirmed_date, true))}</strong>${appt.confirmed_start_time ? `, ${esc(formatTime(appt.confirmed_start_time))} – ${esc(formatTime(appt.confirmed_end_time))}` : ''}.</div>` : ''}`;
+    ${!cancelled && appt.cancellation_request?.status === 'Pending' ? '<div class="notice notice-warning">Your earlier cancellation request is still pending, so this appointment is active. Try cancelling again or contact the clinic.</div>' : ''}
+    ${appt.confirmed_date && !cancelled ? `<div class="notice notice-success">Confirmed for <strong>${esc(formatDate(appt.confirmed_date, true))}</strong>${appt.confirmed_start_time ? `, ${esc(formatTime(appt.confirmed_start_time))} – ${esc(formatTime(appt.confirmed_end_time))}` : ''}.</div>` : ''}`;
 
   const side = open ? `<div class="pt-side">
       <section class="card pt-panel">
@@ -736,7 +802,7 @@ function appointmentTracker(appt, config, data = {}) {
         <h3>Need to change this?</h3>
         <p>${appt.reschedule_requested ? 'Your reschedule request is waiting for staff review.' : 'Staff will review your change. Your current request stays active until then.'}</p>
         <button type="button" class="btn btn-primary pt-full" data-tracker-reschedule="${id}" ${appt.reschedule_requested ? 'disabled' : ''}>${isUnconfirmed(appt) ? 'Change date' : 'Request a new schedule'}</button>
-        <button type="button" class="btn pt-full pt-cancel" data-cancel="${id}">Cancel this request</button>
+        <button type="button" class="btn pt-full pt-cancel" data-cancel="${id}" >${appt.cancellation_request?.status === 'Pending' ? 'Try cancellation again' : 'Cancel this request'}</button>
       </section>
     </div>` : '';
 
@@ -750,10 +816,9 @@ function appointmentTracker(appt, config, data = {}) {
           <span class="pt-status">${esc(trackerStatusLabel(appt))}</span>
         </div>
         <dl class="pt-rows">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-        <div class="pt-actions">
-          <button type="button" class="btn btn-primary btn-small" data-print="${id}">Download a copy</button>
-          <button type="button" class="btn btn-secondary btn-small" data-print="${id}">Print</button>
-        </div>
+        ${!isCancelledAppointment(appt) ? `<div class="pt-actions">
+          <button type="button" class="btn btn-primary btn-small" data-print="${id}">Print / Save as PDF</button>
+        </div>` : ''}
       </section>
       ${side}
     </div>
@@ -789,14 +854,15 @@ async function renderBookAppointment(container, api) {
   }
 
   // Booking tabs: Schedule (date and shift), Documents, Done (review and send).
-  const tabs = ['Schedule', 'Documents', 'Done'];
+  const skipDocuments = () => skipBookingDocumentStep(data.appointments, documentReadiness(data.config, data.documents));
+  const bookingSteps = () => skipDocuments() ? [[1, 'Schedule'], [3, 'Confirm']] : [[1, 'Schedule'], [2, 'Documents'], [3, 'Confirm']];
 
   function tabBar() {
-    return `<nav class="book-tabs" aria-label="Booking progress">${tabs.map((label, index) => {
-      const n = index + 1;
+    return `<nav class="book-tabs" aria-label="Booking progress">${bookingSteps().map(([n, label], index) => {
+      const displayNumber = index + 1;
       if (n < state.step) return `<button type="button" class="book-tab is-done" data-goto="${n}">✓ ${esc(label)}</button>`;
-      if (n === state.step) return `<button type="button" class="book-tab is-active" disabled>${n} ${esc(label)}</button>`;
-      return `<button type="button" class="book-tab" disabled>${n} ${esc(label)}</button>`;
+      if (n === state.step) return `<button type="button" class="book-tab is-active" disabled>${displayNumber} ${esc(label)}</button>`;
+      return `<button type="button" class="book-tab" disabled>${displayNumber} ${esc(label)}</button>`;
     }).join('')}</nav>`;
   }
 
@@ -857,7 +923,7 @@ async function renderBookAppointment(container, api) {
 
   function renderDocumentsStep() {
     const readiness = documentReadiness(data.config, data.documents);
-    const ready = readiness.every((r) => r.submitted);
+    const ready = readiness.every((r) => r.submitted && !r.needsUpload);
     const count = readiness.filter((r) => r.submitted).length;
     const quick = { 1: 'One', 2: 'Two' }[readiness.length] || String(readiness.length);
     const heading = `<h2>Upload your documents</h2><p>${esc(quick)} quick upload${readiness.length === 1 ? '' : 's'}, then you're done. Staff will confirm your schedule.</p>`;
@@ -937,8 +1003,8 @@ async function renderBookAppointment(container, api) {
 
   function renderConfirmationStep() {
     const readiness = documentReadiness(data.config, data.documents);
-    const ready = readiness.every((r) => r.submitted);
-    const docs = readiness.map((r) => `${esc(prettyDocumentType(r.type))}: ${r.submitted ? 'Submitted' : 'Missing'}`).join('<br>');
+    const ready = readiness.every((r) => r.submitted && !r.needsUpload);
+    const docs = readiness.map((r) => `${esc(prettyDocumentType(r.type))}: ${r.needsUpload ? 'Update required' : r.verified ? 'Verified and reused' : 'Submitted and reused'}`).join('<br>');
     const heading = '<h2>Confirm your request</h2><p>Check the details below, then send your schedule request to staff.</p>';
     return wizardShell(`
       <section class="card book-panel">
@@ -984,7 +1050,7 @@ async function renderBookAppointment(container, api) {
         ? `<button type="button" class="ap-menu-item" data-change="${esc(a.appointment_id)}">Change date</button>`
         : `<button type="button" class="ap-menu-item" data-reschedule="${esc(a.appointment_id)}">Request reschedule</button>`);
       return `${view}<details class="ap-menu"><summary class="ap-more" aria-label="More actions for this appointment">⋯</summary>
-        <div class="ap-menu-list">${reschedule}<button type="button" class="ap-menu-item is-danger" data-cancel="${esc(a.appointment_id)}">Request cancellation</button></div></details>`;
+        <div class="ap-menu-list">${reschedule}<button type="button" class="ap-menu-item is-danger" data-cancel="${esc(a.appointment_id)}" >${a.cancellation_request?.status === 'Pending' ? 'Try cancellation again' : 'Cancel appointment'}</button></div></details>`;
     };
 
     const table = rows.length ? `<div class="ap-table-wrap"><table class="ap-table">
@@ -1011,7 +1077,7 @@ async function renderBookAppointment(container, api) {
   }
 
   function header() {
-    return renderSectionHeader({ eyebrow: 'Patient Panel', title: 'Book Appointment', subtitle: 'Choose your preferred date and shift. Our staff will confirm your final schedule and machine.' });
+    return renderSectionHeader({ eyebrow: 'Patient', title: 'Book Appointment', subtitle: 'Choose your preferred date and shift. Our staff will confirm your final schedule and machine.' });
   }
 
   async function render() {
@@ -1056,9 +1122,9 @@ async function renderBookAppointment(container, api) {
     }
 
     $$('[data-edit-profile]', container).forEach((button) => button.addEventListener('click', () => api.openProfile({ startStep: Number(button.dataset.editProfile) })));
-    $('[data-step-back]', container)?.addEventListener('click', () => { state.step = Math.max(1, state.step - 1); render(); });
+    $('[data-step-back]', container)?.addEventListener('click', () => { state.step = state.step === 3 && skipDocuments() ? 1 : Math.max(1, state.step - 1); render(); });
     $$('[data-goto]', container).forEach((button) => button.addEventListener('click', () => { state.step = Number(button.dataset.goto); render(); }));
-    $('[data-step-next]', container)?.addEventListener('click', () => { state.step = Math.min(3, state.step + 1); render(); });
+    $('[data-step-next]', container)?.addEventListener('click', () => { state.step = state.step === 1 && skipDocuments() ? 3 : Math.min(3, state.step + 1); render(); });
     $('[data-step-submit]', container)?.addEventListener('click', async (event) => {
       await withButton(event.currentTarget, async () => {
         const result = await rpc('create_appointment_request', {
@@ -1185,7 +1251,7 @@ async function renderMyRecords(container, api) {
     </article>`).join('')}</div>`;
   }
 
-  container.innerHTML = `${renderSectionHeader({ eyebrow: 'Patient Panel', title: 'My Records', subtitle: 'A read-only view of your information, documents and dialysis history.' })}<div class="panel-stack">${tabs}${tab === 'medical' ? medicalTab() : tab === 'documents' ? documentsTab() : historyTab()}</div>`;
+  container.innerHTML = `${renderSectionHeader({ eyebrow: 'Patient', title: 'My Records', subtitle: 'A read-only view of your information, documents and dialysis history.' })}<div class="panel-stack">${tabs}${tab === 'medical' ? medicalTab() : tab === 'documents' ? documentsTab() : historyTab()}</div>`;
   $$('[data-tab]', container).forEach((button) => button.addEventListener('click', () => api.navigate('my-records', { tab: button.dataset.tab })));
   $('[data-edit-profile]', container)?.addEventListener('click', () => api.openProfile());
   if (tab === 'documents') {
@@ -1240,6 +1306,6 @@ async function init() {
 
 init().catch((error) => {
   const app = $('#app');
-  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Patient Panel</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
+  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Patient</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
   console.error(error);
 });

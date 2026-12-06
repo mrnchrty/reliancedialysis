@@ -28,19 +28,19 @@ export function staffEmailTemplates(senderName = 'Reliance Dialysis Center Staff
       id: 'appointment-reminder',
       label: 'Session reminder',
       subject: 'Reminder: Upcoming Hemodialysis Session — Reliance Dialysis Center',
-      body: `Good day,\n\nThis is a friendly reminder regarding your upcoming hemodialysis session at Reliance Dialysis Center Web, Mabini, Batangas.\n\nIf you need to request a schedule change, please log in to your Patient Panel or reply to this email.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web`
+      body: `Good day,\n\nThis is a friendly reminder regarding your upcoming hemodialysis session at Reliance Dialysis Center Web, Mabini, Batangas.\n\nIf you need to request a schedule change, please log in to your patient account or reply to this email.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web`
     },
     {
       id: 'document-correction',
       label: 'Document update request',
       subject: 'Action Needed: Document Update — Reliance Dialysis Center',
-      body: `Good day,\n\nOur care team reviewed your uploaded booking documents and needs a clearer or updated copy before confirming your schedule.\n\nPlease log in to your Patient Panel to view the staff remarks and upload a replacement copy.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web`
+      body: `Good day,\n\nOur care team reviewed your uploaded booking documents and needs a clearer or updated copy before confirming your schedule.\n\nPlease log in to your patient account to view the staff remarks and upload a replacement copy.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web`
     },
     {
       id: 'records-released',
       label: 'Medical record / session released',
       subject: 'Updated Records Available — Reliance Dialysis Center',
-      body: `Good day,\n\nNew dialysis session details or medical documents have been released to your Patient Panel under My Records.\n\nPlease log in to review or download your copy.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web`
+      body: `Good day,\n\nNew dialysis session details or medical documents have been released to your patient account under My Records.\n\nPlease log in to review or download your copy.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web`
     }
   ];
 }
@@ -83,7 +83,7 @@ export function appointmentEmailDraft(detail, config = {}, senderName = 'Relianc
   return {
     to: p.email || '',
     subject: `Appointment #${ref} (${a.appointment_status || 'Pending'}) — Reliance Dialysis Center`,
-    body: `Dear ${p.full_name || 'Patient'},\n\nHere is an update regarding your hemodialysis appointment (#${ref}) at Reliance Dialysis Center Web:\n\n- Status: ${a.appointment_status || 'Pending'}${a.is_cancelled ? ' (Cancelled)' : ''}\n- Date: ${dateStr}\n- Shift / Time: ${timeStr}\n- Assigned Machine: ${machineCode}${a.staff_remarks ? `\n- Staff Remarks: ${a.staff_remarks}` : ''}\n\nPlease log in to your Patient Panel for full details or reply to this email if you have questions.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web, Mabini, Batangas`
+    body: `Dear ${p.full_name || 'Patient'},\n\nHere is an update regarding your hemodialysis appointment (#${ref}) at Reliance Dialysis Center Web:\n\n- Status: ${a.appointment_status || 'Pending'}${a.is_cancelled ? ' (Cancelled)' : ''}\n- Date: ${dateStr}\n- Shift / Time: ${timeStr}\n- Assigned Machine: ${machineCode}${a.staff_remarks ? `\n- Staff Remarks: ${a.staff_remarks}` : ''}\n\nPlease log in to your patient account for full details or reply to this email if you have questions.\n\nWarm regards,\n${senderName}\nReliance Dialysis Center Web, Mabini, Batangas`
   };
 }
 

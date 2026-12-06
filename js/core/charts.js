@@ -32,7 +32,15 @@ export function lineChart({ labels = [], series = [], height = 230, emptyMessage
     const x = pad.left + (labels.length === 1 ? chartW / 2 : (i / (labels.length - 1)) * chartW);
     return `<text x="${x}" y="${height - 10}" text-anchor="middle" class="chart-label">${esc(String(label).slice(0, 10))}</text>`;
   }).join('');
-  const lines = series.map((s, index) => `<polyline points="${pointsFor(s.values)}" fill="none" stroke="${s.color || PALETTE[index % PALETTE.length]}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`).join('');
+  const lines = series.map((s, index) => {
+    const color = s.color || PALETTE[index % PALETTE.length];
+    const points = pointsFor(s.values);
+    const markers = points.split(' ').filter(Boolean).map((point) => {
+      const [x, y] = point.split(',');
+      return `<circle cx="${x}" cy="${y}" r="3.5" fill="${color}"/>`;
+    }).join('');
+    return `<polyline points="${points}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>${markers}`;
+  }).join('');
   const legend = `<div class="chart-legend">${series.map((s, i) => `<span><i style="background:${s.color || PALETTE[i % PALETTE.length]}"></i>${esc(s.name)}</span>`).join('')}</div>`;
   return `<div class="chart"><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Line chart">${grid}${lines}${xLabels}</svg>${legend}</div>`;
 }

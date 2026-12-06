@@ -88,45 +88,25 @@ END $$;
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'auth'
 AS $$
-DECLARE v_role text; v_name text; v_staff_id uuid;
+DECLARE v_name text;
 BEGIN
-  v_role := COALESCE(NEW.raw_user_meta_data ->> 'intended_role', 'patient');
+  -- raw_user_meta_data is supplied by the registering user and must never
+  -- determine a privileged role. Staff provisioning happens separately through
+  -- the authorized admin-accounts function using the service role.
   v_name := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data ->> 'full_name'), ''), split_part(NEW.email, '@', 1));
+  INSERT INTO public.patients (user_id, email, full_name)
+  VALUES (NEW.id, NEW.email, v_name) ON CONFLICT (user_id) DO NOTHING;
 
-  IF v_role = 'patient' THEN
-    INSERT INTO public.patients (user_id, email, full_name)
-    VALUES (NEW.id, NEW.email, v_name) ON CONFLICT (user_id) DO NOTHING;
+  PERFORM public.write_notification(
+    NEW.id, 'Welcome to Reliance Dialysis Center Inc.',
+    'Your patient account has been created. Complete your Personal and Medical Profile before booking.',
+    'Welcome', NULL, NULL, NULL, NULL,
+    jsonb_build_object('panel','patient','section','dashboard'), 'Open dashboard'
+  );
 
-    PERFORM public.write_notification(
-      NEW.id, 'Welcome to Reliance Dialysis Center Inc.',
-      'Your patient account has been created. Complete your Personal and Medical Profile before booking.',
-      'Welcome', NULL, NULL, NULL, NULL,
-      jsonb_build_object('panel','patient','section','dashboard'), 'Open dashboard'
-    );
-
-    INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
-    VALUES (NEW.id, NEW.email, v_name, 'patient', 'Patient Account Registered', 'Authentication', NEW.id::text,
-            jsonb_build_object('email', NEW.email, 'full_name', v_name));
-  ELSIF v_role IN ('staff','super_admin') THEN
-    INSERT INTO public.staff (
-      user_id, email, full_name, position, role, contact_number, account_status, permissions, created_by
-    ) VALUES (
-      NEW.id, NEW.email, v_name,
-      COALESCE(NEW.raw_user_meta_data ->> 'position', 'Dialysis Nurse'), v_role,
-      NEW.raw_user_meta_data ->> 'contact_number', 'Active',
-      COALESCE((NEW.raw_user_meta_data -> 'permissions')::jsonb,
-               '{"verify_documents":true,"manage_appointments":true,"manage_machines":true,"record_sessions":true,"release_records":true}'::jsonb),
-      NEW.id
-    ) ON CONFLICT (user_id) DO UPDATE SET
-      email = EXCLUDED.email, full_name = EXCLUDED.full_name,
-      position = EXCLUDED.position, role = EXCLUDED.role,
-      contact_number = EXCLUDED.contact_number, account_status = 'Active'
-    RETURNING staff_id INTO v_staff_id;
-
-    INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
-    VALUES (NEW.id, NEW.email, v_name, v_role, 'Account Created', 'Authentication', NEW.id::text,
-            jsonb_build_object('email', NEW.email, 'full_name', v_name, 'role', v_role));
-  END IF;
+  INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
+  VALUES (NEW.id, NEW.email, v_name, 'patient', 'Patient Account Registered', 'Authentication', NEW.id::text,
+          jsonb_build_object('email', NEW.email, 'full_name', v_name));
   RETURN NEW;
 END $$;
 

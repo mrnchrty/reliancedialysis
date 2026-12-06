@@ -8,15 +8,11 @@ This project uses **one centralized Supabase project** for Auth, PostgreSQL, Sto
 
 Apply SQL in order. The modular source files are in `sql/`; ordered migration files are in `sql/migrations/`.
 
-Recommended order:
-
-1. `sql/migrations/202611180001_schema_constraints.sql`
-2. `sql/migrations/202611180002_rls_storage.sql`
-3. `sql/migrations/202611180003_config_capacity.sql`
-4. `sql/migrations/202611180004_appointment_core.sql`
-5. `sql/migrations/202611180005_appointment_workflows.sql`
-6. `sql/migrations/202611180006_records_sessions.sql`
-7. `sql/migrations/202611180007_admin_analytics.sql`
+Apply **every** `sql/migrations/*.sql` file in filename order, starting with
+`202611180001_schema_constraints.sql` and including
+`202611180028_patient_cancellation_immediate.sql`. Do not stop after the first seven files:
+later migrations contain essential workflow and security changes. Apply new
+migrations only once through a tracked migration process.
 
 You can run them from Supabase Dashboard → SQL Editor, or with the Supabase CLI against the selected project. Verify after applying:
 
@@ -34,6 +30,9 @@ Deploy with the Supabase CLI:
 ```bash
 supabase functions deploy admin-accounts --no-verify-jwt
 ```
+
+Deploy the updated function together with migration 026: public signups now create
+patient profiles only, and staff roles are granted by this function.
 
 `--no-verify-jwt` is safe here because the function itself verifies the caller JWT and checks that the caller is an active `super_admin` in `STAFF` before using the service role.
 
@@ -83,3 +82,7 @@ npm start
 ```
 
 Open `http://localhost:5500/public/index.html`.
+
+> Before applying migrations to an existing project, compare its live functions and
+> migration history with this repository and test in an isolated project. The
+> MINI CAPSTONE project has live changes not fully represented here.

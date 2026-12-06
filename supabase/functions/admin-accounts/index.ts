@@ -161,7 +161,7 @@ Deno.serve(async (req: Request) => {
         email,
         password,
         email_confirm: true,
-        user_metadata: { full_name: fullName, intended_role: role, position, contact_number: contactNumber, permissions },
+        user_metadata: { full_name: fullName },
       });
       const userId = created?.id ?? created?.user?.id;
       if (!userId) throw new Error('Supabase Auth did not return the new user identifier.');
@@ -177,6 +177,9 @@ Deno.serve(async (req: Request) => {
       } else {
         await rest('POST', 'staff', staffPayload, 'return=representation,resolution=merge-duplicates');
       }
+      // Signup always creates a patient profile. Deactivate it after trusted staff
+      // provisioning so the new account does not retain patient access.
+      await rest('PATCH', `patients?user_id=eq.${userId}`, { account_status: 'Inactive' }, 'return=minimal');
       await audit('Created Staff Account', 'Staff Management', userId, {
         email, full_name: fullName, role, position,
       }, 'Warning');

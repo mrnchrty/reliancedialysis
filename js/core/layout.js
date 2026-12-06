@@ -1,6 +1,7 @@
 // Shared authenticated panel shell: exact sidebars, protected header, notifications and deep links.
 import { $, $$, esc, escapeHtml, formatDateTime, shortId, emptyState, loadingState } from './dom.js';
 import { getSupabase } from './supabase.js';
+import { visibleStaffNotifications } from './staff-visibility.js';
 import { PANEL_PATHS, signOut, loadRoleContext } from './auth.js';
 import { toast, showError } from './ui.js';
 import { openProfileModal } from './profile.js';
@@ -150,7 +151,7 @@ export async function setupPanel({ role, context: initialContext, sidebar = [], 
       <header class="app-header">
         <button type="button" class="icon-btn mobile-menu" id="mobile-menu" aria-label="Open navigation" aria-expanded="false">☰</button>
         <a class="header-logo" href="/public/index.html" aria-label="Reliance Dialysis Center Web home"><span class="brand-lockup"><img src="/assets/images/reliance-mark.png" alt="" aria-hidden="true" /><span class="brand-lockup-text"><strong>RELIANCE</strong><small>DIALYSIS CENTER WEB</small></span></span></a>
-        <div class="header-title"><span>${esc(role === 'super_admin' ? 'Administrator' : role === 'staff' ? 'Staff Panel' : 'Patient Panel')}</span></div>
+        <div class="header-title"><span>${esc(role === 'super_admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Patient')}</span></div>
         <div class="header-actions">
           <div class="notification-wrap">
             <button type="button" class="icon-btn notification-button" id="notification-button" aria-label="Notifications" aria-expanded="false">${BELL_SVG}<span class="notification-badge" id="notification-badge" hidden>0</span></button>
@@ -253,6 +254,20 @@ export async function setupPanel({ role, context: initialContext, sidebar = [], 
 
   async function loadNotifications() {
     const client = await getSupabase();
+    if (role === 'staff') {
+      // Hide earlier booking notifications too, not only cancellation notifications.
+      const notifications = await client.from('notifications').select('notification_id,title,message,notification_type,related_appointment_id,related_document_id,related_session_id,related_patient_id,destination,action_label,is_read,created_at')
+        .eq('recipient_user_id', context.user.id).order('created_at', { ascending: false });
+      if (notifications.error) throw new Error(notifications.error.message);
+      const ids = [...new Set((notifications.data || []).map((item) => item.related_appointment_id).filter(Boolean))];
+      const appointments = ids.length
+        ? await client.from('appointments').select('appointment_id,is_cancelled,appointment_status').in('appointment_id', ids)
+        : { data: [] };
+      if (appointments.error) throw new Error(appointments.error.message);
+      const visible = visibleStaffNotifications(notifications.data || [], appointments.data || []);
+      updateBadge(visible.filter((item) => !item.is_read).length);
+      return visible.slice(0, 20);
+    }
     const [listResult, countResult] = await Promise.all([
       client.from('notifications').select('notification_id,title,message,notification_type,related_appointment_id,related_document_id,related_session_id,related_patient_id,destination,action_label,is_read,created_at')
         .eq('recipient_user_id', context.user.id).order('created_at', { ascending: false }).limit(20),

@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { STRINGS } from '../js/core/i18n.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const failures = [];
@@ -44,6 +45,21 @@ const requiredFiles = [
 ];
 for (const file of requiredFiles) assert(existsSync(path.join(root, file)), `Missing required file: ${file}`);
 
+// Public landing translations must exist in both languages and English fallback must match.
+const landingHtml = read('public/index.html');
+for (const match of landingHtml.matchAll(/data-i18n="([^"]+)"[^>]*>([^<]*)</g)) {
+  const [, key, fallback] = match;
+  for (const lang of ['en', 'tl']) assert(typeof STRINGS[lang][key] === 'string' && STRINGS[lang][key].trim(), `Missing ${lang} landing translation: ${key}`);
+  assert(STRINGS.en[key] === fallback, `English landing fallback differs from translation: ${key}`);
+}
+for (const match of landingHtml.matchAll(/data-i18n-attr="([^"]+)"/g)) {
+  for (const pair of match[1].split(';')) {
+    const key = pair.split(':')[1];
+    for (const lang of ['en', 'tl']) assert(typeof STRINGS[lang][key] === 'string' && STRINGS[lang][key].trim(), `Missing ${lang} landing attribute translation: ${key}`);
+  }
+}
+assert(STRINGS.en['landing.booking_intro'].includes('not confirmed'), 'Landing must explain that a request is not a confirmation');
+
 const vercelConfig = JSON.parse(read('vercel.json'));
 assert(vercelConfig.outputDirectory === '.', 'Vercel output directory must include root-level static assets');
 
@@ -66,11 +82,20 @@ const tableCount = (schema.match(/^CREATE TABLE IF NOT EXISTS public\./gm) || []
 assert(tableCount === 10, `Expected exactly 10 custom tables in sql/01_schema.sql, found ${tableCount}`);
 
 const migrations = walk('sql/migrations').filter((f) => f.endsWith('.sql')).sort();
-assert(migrations.length === 25, `Expected 25 ordered migration files, found ${migrations.length}`);
+assert(migrations.includes('sql/migrations/202611180026_safe_auth_signup.sql'), 'Missing safe signup migration');
+
+// The latest signup trigger must never use user-supplied role claims to create staff.
+const safeSignup = read('sql/migrations/202611180026_safe_auth_signup.sql');
+assert(!/raw_user_meta_data\s*->>?\s*'intended_role'/i.test(safeSignup), 'Signup must not read a user-supplied role');
+assert(!/INSERT\s+INTO\s+public\.staff/i.test(safeSignup), 'Signup must not create staff');
+assert(/INSERT\s+INTO\s+public\.patients/i.test(safeSignup), 'Signup must create a patient profile');
+for (const file of ['sql/03_rls.sql', 'sql/00_apply_all.sql']) {
+  assert(read(file).includes(safeSignup.slice(safeSignup.indexOf('CREATE OR REPLACE FUNCTION')).trim()), `Safe signup trigger differs in ${file}`);
+}
 
 const jsFiles = [
   ...walk('js').filter((f) => f.endsWith('.js')),
-  'api/config.js', 'server.mjs', 'tests/smoke.mjs'
+  'api/config.js', 'api/chat.js', 'server.mjs', 'tests/smoke.mjs'
 ];
 for (const file of jsFiles) {
   try {
