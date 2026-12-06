@@ -1181,11 +1181,11 @@ async function renderMyRecords(container, api) {
   showLoading(container, 'Loading My Records…');
   const data = await loadPatientData(api.context);
   const tab = ['medical', 'documents', 'history'].includes(api.params.get('tab')) ? api.params.get('tab') : 'medical';
-  const { patient, medical, config, documents, sessions } = data;
+  const { patient, medical, config, documents, appointments } = data;
   const readiness = documentReadiness(config, documents);
   const tabs = `<div class="rec-tabs" role="tablist" aria-label="My Records categories">
     <button type="button" class="rec-tab ${tab === 'medical' ? 'active' : ''}" data-tab="medical">Profile</button>
-    <button type="button" class="rec-tab ${tab === 'history' ? 'active' : ''}" data-tab="history">Dialysis history</button>
+    <button type="button" class="rec-tab ${tab === 'history' ? 'active' : ''}" data-tab="history">Appointment history</button>
     <button type="button" class="rec-tab ${tab === 'documents' ? 'active' : ''}" data-tab="documents">Documents</button>
   </div>`;
 
@@ -1239,19 +1239,10 @@ async function renderMyRecords(container, api) {
   }
 
   function historyTab() {
-    if (!sessions.length) return '<div class="state-card state-empty"><span class="state-icon" aria-hidden="true">○</span><h3>No released dialysis history</h3><p>Only official sessions released by authorized staff appear here. Session pre- and post-dialysis weights are separate from your general profile weight.</p></div>';
-    return `<div class="panel-grid two">${sessions.map((s) => `<article class="session-card">
-      <div class="card-header"><div><h3>${esc(formatDate(s.treatment_date, true))}</h3><p class="session-meta">${esc(data.machinesById.get(s.machine_id)?.machine_code || 'Machine record')} · ${esc(formatTime(s.actual_start_time))} – ${esc(formatTime(s.actual_end_time))}</p></div>${badge(s.session_status)}</div>
-      <div class="weight-grid"><div><small>Pre-dialysis weight</small><strong>${esc(s.pre_dialysis_weight ?? '—')} kg</strong></div><div><small>Post-dialysis weight</small><strong>${esc(s.post_dialysis_weight ?? '—')} kg</strong></div></div>
-      ${renderKeyValue([
-        ['Blood pressure (pre)', s.blood_pressure_pre], ['Blood pressure (post)', s.blood_pressure_post],
-        ['Ultrafiltration volume', s.ultrafiltration_volume ? `${s.ultrafiltration_volume} L` : null],
-        ['Patient-visible notes', s.patient_visible_notes], ['Released', formatDateTime(s.released_at)]
-      ])}
-    </article>`).join('')}</div>`;
+    return `<section class="card"><div class="card-header"><div><h2>Appointment history</h2><p>Your appointment requests and their current status.</p></div></div>${appointmentTable(appointments, { showActions: false })}</section>`;
   }
 
-  container.innerHTML = `${renderSectionHeader({ eyebrow: 'Patient', title: 'My Records', subtitle: 'A read-only view of your information, documents and dialysis history.' })}<div class="panel-stack">${tabs}${tab === 'medical' ? medicalTab() : tab === 'documents' ? documentsTab() : historyTab()}</div>`;
+  container.innerHTML = `${renderSectionHeader({ eyebrow: 'Patient', title: 'My Records', subtitle: 'A read-only view of your profile, documents and appointment requests.' })}<div class="panel-stack">${tabs}${tab === 'medical' ? medicalTab() : tab === 'documents' ? documentsTab() : historyTab()}</div>`;
   $$('[data-tab]', container).forEach((button) => button.addEventListener('click', () => api.navigate('my-records', { tab: button.dataset.tab })));
   $('[data-edit-profile]', container)?.addEventListener('click', () => api.openProfile());
   if (tab === 'documents') {
@@ -1290,7 +1281,7 @@ async function init() {
     context,
     sidebar: SIDEBAR,
     defaultSection: 'dashboard',
-    chatbot: false,
+    chatbot: true,
     sections: locked ? {
       dashboard: { render: lockedRender },
       'book-appointment': { render: lockedRender },

@@ -388,6 +388,7 @@ export async function setupPanel({ role, context: initialContext, sidebar = [], 
   if (chatbot) {
     renderChatbot($('#panel-chatbot', root), {
       compact: true,
+      patientMode: role === 'patient',
       onNavigate: (section) => api.navigate(section)
     });
   }

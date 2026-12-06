@@ -151,3 +151,42 @@
 @media (max-width: 640px) {
   .htb-card h3 { font-size: .92rem; }
 }
+
+/* A single vertical booking journey at every screen size. */
+.htb-dots { display: none; }
+.htb-timeline { position: relative; display: flex; flex-direction: column; gap: 1rem; max-width: 830px; padding: 0; }
+.htb-timeline::before { content: ''; position: absolute; left: 31px; top: 32px; bottom: 32px; width: 3px; background: #dbe7f4; border-radius: 3px; }
+.htb-step { position: relative; grid-row: auto; display: grid; grid-template-columns: 64px minmax(0, 1fr); grid-template-rows: auto; gap: 1rem; align-items: center; }
+.htb-top, .htb-bottom { display: contents; }
+.htb-bar, .htb-top > .htb-stem, .htb-bottom > .htb-stem { display: none; }
+.htb-step .htb-circle { grid-column: 1; grid-row: 1; width: 64px; height: 64px; position: relative; z-index: 1; box-shadow: 0 4px 12px color-mix(in srgb, var(--c) 25%, transparent); }
+.htb-step .htb-card { grid-column: 2; grid-row: 1; max-width: none; margin: 0 !important; border-top: 1px solid var(--line); border-left: 4px solid var(--c); padding: 1rem 1.25rem; }
+.htb-step .htb-circle b { font-size: 24px; }
+.htb-card h3 { font-size: 1rem; }
+.htb-card p { font-size: .88rem; }
+@media (max-width: 480px) {
+  .htb-timeline::before { left: 25px; }
+  .htb-step { grid-template-columns: 52px minmax(0, 1fr); gap: .75rem; }
+  .htb-step .htb-circle { width: 52px; height: 52px; }
+  .htb-step .htb-circle b { font-size: 20px; }
+  .htb-step .htb-circle small { font-size: 9px; }
+  .htb-step .htb-card { padding: .85rem 1rem; }
+}
+
+/* Use the full section width: introduction alongside the vertical journey. */
+@media (min-width: 901px) {
+  .booking-section .section-shell { display: grid; grid-template-columns: minmax(240px, .8fr) minmax(0, 1.2fr); column-gap: clamp(2rem, 5vw, 5rem); align-items: start; }
+  .booking-section .section-title { grid-column: 1; grid-row: 1; margin-bottom: 0; }
+  .booking-section .htb-timeline { grid-column: 2; grid-row: 1; max-width: none; }
+  .booking-section .booking-cta { grid-column: 2; grid-row: 2; }
+}
+
+/* Keep the About copy and photos aligned, without staggered image edges. */
+.about-grid { align-items: center; }
+.about-photos { grid-template-columns: 1fr 1fr; align-items: stretch; }
+.about-photos img { display: block; width: 100%; height: 100%; min-height: 0; aspect-ratio: 4 / 5; object-fit: cover; }
+.about-photos img:first-child { margin-top: 0; }
+@media (max-width: 640px) {
+  .about-photos { grid-template-columns: 1fr 1fr; }
+  .about-photos img { aspect-ratio: 4 / 5; }
+}

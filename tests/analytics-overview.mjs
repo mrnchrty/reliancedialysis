@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict';
-import { lineChart } from '../js/core/charts.js';
-import { monthRanges, overviewRate, recommendationContext, knownAnalyticsValues, sampleDataNotice, demandExtremes, monthlyOutcomeRecommendations } from '../js/super-admin/analytics-overview.js';
+import { lineChart, groupedBarChart, pieChart, barChart } from '../js/core/charts.js';
+import { monthRanges, overviewRate, recommendationContext, knownAnalyticsValues, sampleDataNotice, demandExtremes, monthlyOutcomeRecommendations, fillWeeklyTrend, recommendationAction } from '../js/super-admin/analytics-overview.js';
 assert.deepEqual(monthRanges('2024-01-30', '2024-03-02'), [
   { start: '2024-01-30', end: '2024-01-31', label: '2024-01' },
   { start: '2024-02-01', end: '2024-02-29', label: '2024-02' },
   { start: '2024-03-01', end: '2024-03-02', label: '2024-03' }
 ]);
 assert.deepEqual(monthRanges('2026-01-10', '2026-01-10'), [{ start: '2026-01-10', end: '2026-01-10', label: '2026-01' }]);
+assert.deepEqual(fillWeeklyTrend('2026-11-04', '2026-11-18', [{ period: '2026-11-02', total: 2 }, { period: '2026-11-16', total: 3 }]), [{ period: '2026-11-02', total: 2 }, { period: '2026-11-09', total: 0 }, { period: '2026-11-16', total: 3 }]);
+assert.match(recommendationAction('Machine capacity', ['Window is 91.79% used']), /staffing/);
+assert.match(recommendationAction('Machine capacity', ['Window is 20% used']), /less-used/);
+assert.match(recommendationAction('Missed appointments', []), /Contact patients/);
+assert.equal(recommendationAction('Unknown', []), '');
 assert.equal(overviewRate(1, 3), 33.3);
 assert.equal(overviewRate(0, 0), null);
+assert.match(barChart({ labels: ['Morning'], values: [91.79], showValues: true, valueSuffix: '%' }), /91\.79%/);
+assert.match(pieChart({ items: [{ label: 'Completed', value: 2 }, { label: 'Missed', value: 1 }] }), /66\.7%/);
+assert.equal(pieChart({ items: [{ label: 'Missed', value: 0 }] }), '');
+assert.match(groupedBarChart({ labels: ['Monday'], series: [{ name: 'Occupied', values: [4], color: '#137c88' }, { name: 'Unoccupied', values: [2], color: '#a4cdd0' }] }), /Monday · Occupied: 4/);
+assert.equal(groupedBarChart({ labels: [], series: [] }), '');
 assert.match(lineChart({ labels: ['2026-11'], series: [{ name: 'Requests', values: [12] }] }), /<circle cx=/, 'Single-point charts remain visible');
 const context = recommendationContext({ attendance: { counts: { attended: 6, missed: 2, cancelled: 2, scheduled_not_recorded: 3 } }, machines: {}, demand: {}, trends: {} });
 assert.deepEqual(context.missing, []);

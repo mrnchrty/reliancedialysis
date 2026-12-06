@@ -1,6 +1,7 @@
 // Static FAQ assistant. It never diagnoses, prescribes, or recommends treatment changes. Answers follow the selected language (en or tl).
 import { $, $$, esc, el } from './dom.js';
 import { t, getLang, applyTranslations } from './i18n.js';
+import { patientChatAnswer } from './patient-chat-help.js';
 
 const REGISTER_HREF = '/public/auth.html?mode=register&redirect=%2Fpatient%2F';
 const LOGIN_BOOK_HREF = '/public/auth.html?mode=login&redirect=%2Fpatient%2F';
@@ -331,13 +332,14 @@ function renderBotContent(bubble, text) {
   }
 }
 
-export function renderChatbot(container, { onNavigate = null, compact = false } = {}) {
+export function renderChatbot(container, { onNavigate = null, compact = false, patientMode = false } = {}) {
   if (!(container instanceof Element)) return null;
   container.className = `chatbot ${compact ? 'chatbot-compact' : ''}`;
   container.innerHTML = `
     <button type="button" class="chatbot-toggle" aria-expanded="false" data-i18n-attr="aria-label:chat.open_aria"><span class="chatbot-toggle-logo" aria-hidden="true"><img src="${CHATBOT_LOGO_SRC}" alt="" /></span><span class="chatbot-toggle-label" data-i18n="chat.toggle"></span></button>
     <section class="chatbot-panel" hidden data-i18n-attr="aria-label:chat.panel_aria">
       <header><div class="chatbot-header-brand"><span class="chatbot-header-logo" aria-hidden="true"><img src="${CHATBOT_LOGO_SRC}" alt="" /></span><div><strong class="chatbot-title"><span aria-hidden="true" style="height:8px; width:8px; background-color:#22c55e; border-radius:50%; display:inline-block; margin-right:6px; box-shadow: 0 0 0 2px rgba(34,197,94,0.3);"></span><span data-i18n="chat.title"></span></strong><small data-i18n="chat.subtitle"></small></div></div><div class="chatbot-header-actions"><button type="button" class="icon-btn chatbot-reset" data-i18n-attr="aria-label:chat.clear_aria;title:chat.clear_aria">↺</button><button type="button" class="icon-btn chatbot-close" data-i18n-attr="aria-label:chat.close_aria">×</button></div></header>
+      ${patientMode ? '<p class="chatbot-privacy" data-i18n="chat.patient_privacy"></p>' : ''}
       <div class="chatbot-messages" aria-live="polite"></div>
       <div class="chatbot-quick">
         <button type="button" data-question-key="chat.q_booking_text" data-i18n="chat.q_booking"></button>
@@ -384,7 +386,7 @@ export function renderChatbot(container, { onNavigate = null, compact = false } 
         type: 'button', class: 'chatbot-action', text: action.label,
         onClick: () => {
           if (action.href) location.href = action.href;
-          else if (action.section && onNavigate) onNavigate(action.section);
+          else if (action.section && onNavigate) { close(); onNavigate(action.section); }
           else close();
         }
       }));
@@ -432,11 +434,18 @@ export function renderChatbot(container, { onNavigate = null, compact = false } 
           ? { text: t('chat.affirm_action', lang), action: lastAction }
           : (conversationHistory.length ? null : { text: t('chat.affirm_none', lang), action: null, quickTopics: topicsFor(lang) });
       } else {
-        answer = answerFor(clean, lang);
+        answer = patientMode ? patientChatAnswer(clean, lang) : answerFor(clean, lang);
+        if (patientMode && !answer) {
+          const general = answerFor(clean, lang);
+          // Public FAQ actions should not send an already signed-in patient back to registration.
+          if (general && ![REGISTER_HREF, LOGIN_BOOK_HREF].includes(general.action?.href)) answer = general;
+        }
       }
 
       if (answer) {
         await new Promise((resolve) => setTimeout(resolve, 260));
+      } else if (patientMode) {
+        answer = { text: lang === 'tl' ? 'Hindi ko po masagot iyan nang tiyak. Para sa tulong sa inyong account o medikal na usapin, makipag-ugnayan po sa clinic. Huwag maglagay ng pribadong detalye rito.' : 'I cannot answer that reliably. Please contact the clinic for help with your account or medical concerns. Do not enter private details here.', action: callAction(lang) };
       } else {
         answer = await askGemini(clean, lang, conversationHistory);
       }
@@ -464,7 +473,7 @@ export function renderChatbot(container, { onNavigate = null, compact = false } 
     conversationHistory = [];
     messages.innerHTML = '';
     const lang = getLang();
-    appendBot(t('chat.ans_greeting', lang), { quickTopics: topicsFor(lang) });
+    appendBot(patientMode ? (lang === 'tl' ? 'Matutulungan ko po kayo sa paggamit ng inyong patient account. Hindi ko nakikita ang inyong personal na records; huwag maglagay ng pribadong detalye dito.' : 'I can help you use your patient account. I cannot see your personal records; please do not enter private details here.') : t('chat.ans_greeting', lang), { quickTopics: topicsFor(lang) });
   }
 
   // The greeting shows whenever the transcript is empty. Closing and reopening keeps the transcript, so it does not repeat.
@@ -473,7 +482,7 @@ export function renderChatbot(container, { onNavigate = null, compact = false } 
     toggle.setAttribute('aria-expanded', 'true');
     if (!messages.children.length) {
       const lang = getLang();
-      appendBot(t('chat.ans_greeting', lang), { quickTopics: topicsFor(lang) });
+      appendBot(patientMode ? (lang === 'tl' ? 'Matutulungan ko po kayo sa paggamit ng inyong patient account. Hindi ko nakikita ang inyong personal na records; huwag maglagay ng pribadong detalye dito.' : 'I can help you use your patient account. I cannot see your personal records; please do not enter private details here.') : t('chat.ans_greeting', lang), { quickTopics: topicsFor(lang) });
     }
     input.focus();
   };
@@ -501,7 +510,7 @@ export function renderChatbot(container, { onNavigate = null, compact = false } 
     messages.innerHTML = '';
     if (!panel.hidden) {
       const lang = getLang();
-      appendBot(t('chat.ans_greeting', lang), { quickTopics: topicsFor(lang) });
+      appendBot(patientMode ? (lang === 'tl' ? 'Matutulungan ko po kayo sa paggamit ng inyong patient account. Hindi ko nakikita ang inyong personal na records; huwag maglagay ng pribadong detalye dito.' : 'I can help you use your patient account. I cannot see your personal records; please do not enter private details here.') : t('chat.ans_greeting', lang), { quickTopics: topicsFor(lang) });
     }
   });
   return { open, close, ask: addQuestion };

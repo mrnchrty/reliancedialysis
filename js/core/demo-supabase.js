@@ -1876,7 +1876,7 @@ export function createDemoSupabaseClient() {
 
         case 'get_analytics_demographics': {
           const f = args.p_filters || {};
-          const filtered = db.patients.map((p) => ({
+          const filtered = db.patients.filter((p) => !p.created_at || String(p.created_at).slice(0, 10) <= args.p_end_date).map((p) => ({
             ...p,
             age_group: ageGroup(p.date_of_birth, today),
             sex_label: p.sex || 'Not recorded',
@@ -1914,8 +1914,8 @@ export function createDemoSupabaseClient() {
           for (const a of appts) {
             const done = completedIds.has(a.appointment_id);
             if (done) att += 1;
-            else if (a.attendance_flag === 'No-Show') miss += 1;
             else if (a.is_cancelled || a.attendance_flag === 'Cancelled') canc += 1;
+            else if (a.attendance_flag === 'No-Show') miss += 1;
             else sched += 1;
             const status = a.is_cancelled ? 'Cancelled' : a.appointment_status;
             statusCounts[status] = (statusCounts[status] || 0) + 1;

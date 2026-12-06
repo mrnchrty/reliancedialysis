@@ -657,3 +657,40 @@
 /* Match the wide appointment summary for patient records. */
 .staff-summary-modal .pr-popup > .card { border-radius: 12px; box-shadow: none; }
 .pr-record-actions { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; }
+
+/* Analytics reference: compact cards, heatmap and evidence-led recommendations. */
+.analytics-reference { gap: .9rem; }
+.analytics-metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(155px,1fr)); gap: .75rem; }
+.analytics-metrics .stat-card { min-width: 0; padding: 1rem; border-top: 3px solid #1454a4; }
+.analytics-metrics .stat-card strong { font-size: 1.55rem; }
+.analytics-reference .card { min-width: 0; border-radius: 12px; }
+.analytics-reference .card-header h2 { font-size: 1rem; }
+.analytics-reference .card-header p { font-size: .8rem; }
+.analytics-status-track { display: flex; height: 15px; overflow: hidden; border-radius: 12px; background: #edf2f7; margin: 1rem 0; }
+.analytics-status-legend { display: grid; gap: .65rem; }
+.analytics-status-legend > div { display: grid; grid-template-columns: 10px 1fr auto auto; gap: .65rem; align-items: center; font-size: .85rem; }
+.analytics-status-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.analytics-heat-scroll { overflow-x: auto; }
+.analytics-heat { width: 100%; border-spacing: 5px; border-collapse: separate; min-width: 420px; font-size: .78rem; }
+.analytics-heat th { text-align: center; color: var(--muted); font-weight: 600; }
+.analytics-heat th:first-child { text-align: left; }
+.analytics-heat td span { display: block; padding: .65rem .4rem; border-radius: 6px; color: #fff; text-align: center; font-weight: 600; background: rgba(20,84,164,var(--heat)); }
+.analytics-bars { display: grid; gap: .55rem; }
+.analytics-bar-row { display: grid; grid-template-columns: minmax(66px,auto) 1fr auto; align-items: center; gap: .55rem; font-size: .78rem; }
+.analytics-bar-row > span { overflow-wrap: anywhere; }
+.analytics-bar-track { height: 12px; border-radius: 9px; background: #e6edf6; overflow: hidden; }
+.analytics-bar-track i { display: block; height: 100%; border-radius: inherit; }
+.analytics-demographics-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 1.25rem; }
+.analytics-demographics-grid h3 { font-size: .85rem; margin: 0 0 .7rem; }
+.analytics-demographics .donut { max-width: 110px; }
+.analytics-demographics .donut-wrap { gap: .5rem; }
+.analytics-machine-counts { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .8rem; }
+.analytics-machine-counts span { flex: 1; min-width: 110px; padding: .6rem; border-radius: 8px; background: #eff5fc; font-size: .78rem; }
+.analytics-machine-counts strong { display: block; color: #1454a4; font-size: 1.25rem; }
+.analytics-recommendation { display: grid; grid-template-columns: minmax(200px,1fr) minmax(0,1.2fr); align-items: start; gap: 1.5rem; padding: 1rem 0; border-top: 1px solid var(--line); }
+.analytics-recommendation h3 { margin: .5rem 0 .3rem; font-size: .95rem; }
+.analytics-recommendation p, .analytics-recommendation li { color: var(--muted); font-size: .85rem; }
+.recommendation-chart > strong { font-size: .8rem; }
+@media (max-width: 900px) { .analytics-demographics-grid { grid-template-columns: 1fr 1fr; } .analytics-recommendation { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .analytics-demographics-grid { grid-template-columns: 1fr; } }
+.analytics-recommendation .recommendation-action { color: var(--ink); padding: .65rem .75rem; border-left: 3px solid var(--blue); background: #f3f7fd; border-radius: 4px; }
