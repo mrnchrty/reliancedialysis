@@ -245,7 +245,7 @@ async function openAppointmentDetail(appointmentId, api) {
         <h3 class="ad-card-title">Status history</h3>
         ${adHistoryHtml(a.status_history || [])}
       </section>
-        <section class="ad-card"><h3 class="ad-card-title">Submitted documents</h3><p class="ad-muted">Document verification is separate from appointment status.</p>${renderTable({
+        <section class="ad-card"><h3 class="ad-card-title">Submitted documents</h3><p class="ad-muted">Staff review submitted documents when considering the appointment.</p>${renderTable({
           columns: [
             { label: 'Category', render: (d) => esc(prettyDocumentType(d.document_type)) },
             { label: 'File', render: (d) => esc(d.file_name) },
@@ -607,7 +607,7 @@ function bindDocumentUploads(container, { context, config, readiness, onUploaded
           replacesDocumentId: item.current?.document_id || null,
           config
         });
-        toast(`${prettyDocumentType(type)} uploaded and sent for staff verification.`, 'success');
+        toast(`${prettyDocumentType(type)} uploaded for staff review.`, 'success');
         await onUploaded();
       }, { label: 'Uploading…' });
     });
@@ -817,7 +817,7 @@ function appointmentTracker(appt, config, data = {}) {
     </div>` : '';
 
   return `<section class="pt-wrap">
-    <div class="pt-head"><h2>Your appointment request</h2><p>You can book again once this request is completed, cancelled, or rejected.</p></div>
+    <div class="pt-head"><h2>Your appointment request</h2><p>You can book again once this request is completed, cancelled, or rejected.</p><button type="button" class="btn btn-secondary btn-small" data-refresh-book>Refresh status</button></div>
     ${notices}
     <div class="pt-grid${open ? '' : ' is-single'}">
       <section class="card pt-details">
@@ -958,7 +958,7 @@ async function renderBookAppointment(container, api) {
       : 'A clear photo or scan of a government-issued ID. PDF, JPG or PNG.';
     let meta = esc(hint);
     if (done) {
-      const status = cur.verification_status === 'Verified' ? 'Verified' : 'Waiting for verification';
+      const status = cur.verification_status === 'Verified' ? 'Verified' : 'Submitted';
       meta = `${esc(cur.file_name || 'Uploaded file')} · ${esc(formatBytes(cur.file_size))} · ${esc(status)}`;
     }
     const warning = item.needsUpload && cur
@@ -1000,7 +1000,7 @@ async function renderBookAppointment(container, api) {
             replacesDocumentId: item.current?.document_id || null,
             config
           });
-          toast(`${prettyDocumentType(item.type)} uploaded and sent for staff verification.`, 'success');
+          toast(`${prettyDocumentType(item.type)} uploaded for staff review.`, 'success');
           await onUploaded();
         } catch (error) {
           buttons.forEach((b) => { b.disabled = false; });
@@ -1028,7 +1028,7 @@ async function renderBookAppointment(container, api) {
           <div><dt>Shift</dt><dd>${esc(shiftLabel())}</dd></div>
           <div><dt>Documents</dt><dd>${docs}</dd></div>
         </dl>
-        <p class="shift-note">This is a request. Staff verifies your documents, then confirms your final schedule and assigns a machine.</p>
+        <p class="shift-note">This is a request. Staff reviews your documents, then confirms your final schedule and assigns a machine.</p>
       </section>
     `, `<button type="button" class="btn btn-secondary" data-step-back>Back</button>
        <button type="button" class="btn btn-primary" data-step-submit ${ready ? '' : 'disabled'}>Request schedule</button>`, { heading });
@@ -1036,7 +1036,7 @@ async function renderBookAppointment(container, api) {
 
   function renderDoneStep() {
     return `<section class="card wizard-card">
-      <div class="state-card state-success"><span class="state-icon" aria-hidden="true">✓</span><h3>Schedule request sent</h3><p>Request ${esc(shortId(state.submitted.appointment_id))} is now Pending. Staff will verify your documents and assign a machine.</p></div>
+      <div class="state-card state-success"><span class="state-icon" aria-hidden="true">✓</span><h3>Schedule request sent</h3><p>Request ${esc(shortId(state.submitted.appointment_id))} is now Pending. Staff will review your documents and assign a machine.</p></div>
       <div class="wizard-actions"><button type="button" class="btn btn-primary" data-step-done>Back to my appointments</button></div>
     </section>`;
   }
@@ -1092,6 +1092,13 @@ async function renderBookAppointment(container, api) {
   }
 
   function header() {
+    const appointment = trackedAppointment(data.appointments);
+    if (appointment?.appointment_status === 'Confirmed') {
+      return renderSectionHeader({ eyebrow: 'Patient', title: 'My Appointment', subtitle: 'Your appointment is confirmed. View the details and manage your request below.' });
+    }
+    if (appointment) {
+      return renderSectionHeader({ eyebrow: 'Patient', title: 'My Appointment', subtitle: 'Your request has been submitted. Staff will review it and confirm your schedule and machine.' });
+    }
     return renderSectionHeader({ eyebrow: 'Patient', title: 'Book Appointment', subtitle: 'Choose your preferred date and shift. Our staff will confirm your final schedule and machine.' });
   }
 
@@ -1149,14 +1156,14 @@ async function renderBookAppointment(container, api) {
         });
         state.submitted = result;
         await refreshData();
-        toast('Schedule request sent. Staff will verify documents and assign a machine.', 'success');
+        toast('Schedule request sent. Staff will review documents and assign a machine.', 'success');
         render();
       }, { label: 'Requesting…' });
     });
     $('[data-step-done]', container)?.addEventListener('click', () => {
       state.submitted = null; state.step = 1; state.selectedDate = ''; state.selectedSlot = ''; render();
     });
-    $('[data-refresh-book]', container)?.addEventListener('click', async () => { await refreshData(); render(); });
+    $$('[data-refresh-book]', container).forEach((button) => button.addEventListener('click', async () => { try { await refreshData(); await render(); } catch (error) { toast(error.message || 'Could not refresh appointment status.', 'error'); } }));
     $$('[data-appt-filter]', container).forEach((button) => button.addEventListener('click', () => { state.apptFilter = button.dataset.apptFilter; render(); }));
     bindApptMenus();
     $$('[data-tracker-reschedule]', container).forEach((button) => button.addEventListener('click', async () => {
@@ -1168,6 +1175,24 @@ async function renderBookAppointment(container, api) {
 
   await ensureAvailability();
   await render();
+  // Refresh an open tracker without interrupting a booking wizard. Stop when the
+  // user leaves this view or a newer instance replaces it.
+  const refreshToken = Symbol('booking-view');
+  container.bookingRefreshToken = refreshToken;
+  const refreshTracker = async () => {
+    if (!container.isConnected || container.bookingRefreshToken !== refreshToken || !container.querySelector('.pt-wrap')) return;
+    try {
+      const client = await getSupabase();
+      const appointments = await selectOrThrow(client.from('appointments').select('*').eq('patient_id', api.context.patientId).order('created_at', { ascending: false }));
+      if (!container.isConnected || container.bookingRefreshToken !== refreshToken || !container.querySelector('.pt-wrap')) return;
+      if (JSON.stringify(appointments) !== JSON.stringify(data.appointments)) {
+        data.appointments = appointments;
+        await render();
+      }
+    } catch (_) { /* Keep the last known state; manual refresh reports errors. */ }
+    if (container.isConnected && container.bookingRefreshToken === refreshToken && container.querySelector('.pt-wrap')) setTimeout(refreshTracker, 15000);
+  };
+  if (container.querySelector('.pt-wrap')) setTimeout(refreshTracker, 15000);
   const focusId = api.params.get('appointment_id');
   const focusAction = api.params.get('action');
   if (focusId && ['reschedule', 'change-date', 'cancel'].includes(focusAction)) {
@@ -1232,7 +1257,7 @@ async function renderMyRecords(container, api) {
 
   function documentsTab() {
     return `<div class="panel-stack">
-      <section class="card"><div class="card-header"><div><h2>Required document uploads</h2><p>Private Storage files with staff verification status.</p></div></div>
+      <section class="card"><div class="card-header"><div><h2>Required document uploads</h2><p>Your submitted files and their status.</p></div></div>
         <div class="document-list">${readiness.map((r) => documentUploadCard({ type: r.type, readiness: r, context: api.context, config })).join('')}</div>
       </section>
       <section class="card"><div class="card-header"><div><h2>All submitted documents</h2><p>Preview and download use short-lived signed links from private Storage.</p></div></div>

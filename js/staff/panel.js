@@ -440,20 +440,19 @@ async function renderDashboard(container, api) {
     selectOrThrow(client.from('patient_documents').select('patient_id,document_type,verification_status,is_current').eq('is_current', true))
   ]);
   const requiredDocs = Array.isArray(ops.config.required_document_types) ? ops.config.required_document_types : [];
-  const verifiedFor = (patientId) => requiredDocs.filter((type) => documentRows.some((d) => d.patient_id === patientId && d.document_type === type && d.verification_status === 'Verified')).length;
+  const submittedFor = (patientId) => requiredDocs.filter((type) => documentRows.some((d) => d.patient_id === patientId && d.document_type === type && ['Pending', 'Verified'].includes(d.verification_status))).length;
   const openRequests = ops.appointments
     .filter((a) => !a.is_cancelled && ['Pending', 'Under Review'].includes(a.appointment_status))
     .sort(byOldestFirst)
     .slice(0, 10);
   const requestLabel = (a) => (a.cancellation_request?.status === 'Pending' ? 'Cancellation requested' : a.reschedule_requested ? 'Reschedule requested' : 'New request');
   container.innerHTML = `
-    ${renderSectionHeader({ eyebrow: 'Staff', title: 'Dashboard', subtitle: `Good day, ${api.context.displayName}. Appointment requests and document verification.` })}
+    ${renderSectionHeader({ eyebrow: 'Staff', title: 'Dashboard', subtitle: `Good day, ${api.context.displayName}. Appointment requests and document review.` })}
     <div class="panel-stack">
       <div class="panel-grid four">
         ${renderStatCard({ label: "Today's appointments", value: stats.todays_appointments ?? 0, note: formatDate(stats.today) })}
         ${renderStatCard({ label: 'Pending requests', value: stats.new_requests ?? 0, note: 'Submitted', tone: 'amber' })}
         ${renderStatCard({ label: 'Under review', value: stats.under_review ?? 0, note: 'Being checked by staff' })}
-        ${renderStatCard({ label: 'Documents to verify', value: stats.documents_awaiting_verification ?? 0, note: 'Verification pending', tone: 'red' })}
       </div>
       <section class="card dash-requests">
         <div class="card-header"><div><h2>Appointment requests</h2><p>Oldest first. Open a request to review it.</p></div></div>
@@ -464,7 +463,7 @@ async function renderDashboard(container, api) {
             { label: 'Requested date and time', render: (a) => `${esc(formatDate(a.requested_date, true))}<small class="field-hint">${esc(slotDisplay(ops.config, a.requested_time))}</small>` },
             { label: 'Status', render: (a) => badge(a.appointment_status, a.appointment_status === 'Pending' ? 'warning' : 'neutral') },
             { label: 'Request', render: (a) => esc(requestLabel(a)) },
-            { label: 'Documents', render: (a) => `${verifiedFor(a.patient_id)} of ${requiredDocs.length} verified` },
+            { label: 'Documents', render: (a) => `${submittedFor(a.patient_id)} of ${requiredDocs.length} submitted` },
             { label: 'Action', className: 'actions', render: (a) => `<button type="button" class="btn btn-primary btn-small" data-open-request="${esc(a.appointment_id)}">Open</button>` }
           ],
           rows: openRequests,
@@ -566,7 +565,7 @@ async function renderAppointmentManagement(container, api) {
     const dayCount = state.selectedDate ? all.filter((a) => String(a.requested_date).slice(0, 10) === state.selectedDate).length : 0;
 
     container.innerHTML = `
-      ${renderSectionHeader({ eyebrow: 'Staff', title: 'Appointment Management', subtitle: 'Monthly calendar, request list, document verification, rescheduling, cancellation, recurring suggestions and printable records.' })}
+      ${renderSectionHeader({ eyebrow: 'Staff', title: 'Appointment Management', subtitle: 'Monthly calendar, request list, document review, rescheduling, cancellation, recurring suggestions and printable records.' })}
       <div class="panel-stack">
         <div class="appt-shell">
           <aside class="appt-side">
