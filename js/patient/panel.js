@@ -1,5 +1,5 @@
 import { skipBookingDocumentStep } from '../core/booking-steps.js';
-// Patient Panel — Dashboard, Book Appointment wizard/tracker and My Records.
+// Patient — Dashboard, Book Appointment wizard/tracker and My Records.
 // All data is read from authorized Supabase records; no sample patient data is used.
 import {
   $, $$, esc, formatDate, formatDateTime, formatTime, formatBytes, shortId, badge,
@@ -113,6 +113,10 @@ function bindApptMenus() {
   });
 }
 
+function isCancelledAppointment(a) {
+  return Boolean(a?.is_cancelled) || ['cancelled', 'canceled'].includes(String(a?.appointment_status || '').toLowerCase());
+}
+
 function appointmentTable(appointments, { showActions = true } = {}) {
   return renderTable({
     columns: [
@@ -122,7 +126,7 @@ function appointmentTable(appointments, { showActions = true } = {}) {
       { label: 'Status', render: (a) => appointmentStatusBadges(a) },
       ...(showActions ? [{ label: 'Actions', className: 'actions', render: (a) => `
         <button type="button" class="btn btn-secondary btn-small" data-view="${esc(a.appointment_id)}">View</button>
-        <button type="button" class="btn btn-ghost btn-small" data-print="${esc(a.appointment_id)}">Print</button>
+        ${!isCancelledAppointment(a) ? `<button type="button" class="btn btn-ghost btn-small" data-print="${esc(a.appointment_id)}">Print</button>` : ''}
         ${!a.is_cancelled && a.appointment_status !== 'Rejected' ? `<button type="button" class="btn btn-ghost btn-small" ${isUnconfirmed(a) ? `data-change="${esc(a.appointment_id)}">Change date` : `data-reschedule="${esc(a.appointment_id)}">Reschedule`}</button><button type="button" class="btn btn-ghost btn-small" data-cancel="${esc(a.appointment_id)}">Cancel</button>` : ''}
       ` }] : [])
     ],
@@ -157,15 +161,21 @@ function adTimestamp(value) {
   return new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(value));
 }
 
+// Keep the stored audit event intact while speaking directly to the patient.
+function patientHistoryText(value) {
+  if (/^(appointment )?cancell?ed by patient$/i.test(String(value || '').trim()) || /^patient cancell?ed the appointment\.?$/i.test(String(value || '').trim())) return 'You cancelled this request.';
+  return value || '';
+}
+
 function adHistoryHtml(entries = []) {
   if (!entries.length) return '<p class="ad-muted">No status changes recorded yet.</p>';
   const ordered = [...entries].sort((x, y) => new Date(y.timestamp || 0) - new Date(x.timestamp || 0));
   return `<ol class="ad-timeline">${ordered.map((entry, i) => `<li>
     <span class="ad-tl-dot${i === 0 ? ' is-current' : ''}" aria-hidden="true"></span>
     <div class="ad-tl-body">
-      <div class="ad-tl-title"><strong>${esc(entry.status || entry.event_type || 'Update')}</strong>${i === 0 ? '<span class="ad-tag">Current</span>' : ''}</div>
-      <p class="ad-muted">${esc([entry.event_type && entry.event_type !== entry.status ? entry.event_type : '', adTimestamp(entry.timestamp)].filter(Boolean).join(' · '))}</p>
-      ${entry.remarks ? `<p class="ad-muted">${esc(entry.remarks)}</p>` : ''}
+      <div class="ad-tl-title"><strong>${esc(patientHistoryText(entry.status || entry.event_type || 'Update'))}</strong>${i === 0 ? '<span class="ad-tag">Current</span>' : ''}</div>
+      <p class="ad-muted">${esc([entry.event_type && entry.event_type !== entry.status ? patientHistoryText(entry.event_type) : '', adTimestamp(entry.timestamp)].filter(Boolean).join(' · '))}</p>
+      ${entry.remarks ? `<p class="ad-muted">${esc(patientHistoryText(entry.remarks))}</p>` : ''}
     </div>
   </li>`).join('')}</ol>`;
 }
@@ -254,10 +264,14 @@ async function openAppointmentDetail(appointmentId, api) {
     content,
     actions: [
       { label: 'Close', class: 'btn-secondary' },
-      {
+      ...(!isCancelledAppointment(a) ? [{
         label: 'Print / PDF', class: 'btn-secondary', close: false,
-        onClick: async () => { printPatientAppointmentCard(detail); return false; }
-      },
+        onClick: async () => {
+          const latest = await rpc('get_appointment_detail', { p_appointment_id: a.appointment_id });
+          if (isCancelledAppointment(latest?.appointment)) { toast('This appointment has been cancelled and cannot be printed.', 'error'); return false; }
+          printPatientAppointmentCard(latest); return false;
+        }
+      }] : []),
       ...(!a.is_cancelled && a.appointment_status !== 'Rejected' ? [
         {
           label: isUnconfirmed(a) ? 'Change date' : 'Request reschedule', class: 'btn-secondary', close: false,
@@ -529,6 +543,7 @@ function bindAppointmentActions(container, appointments, api) {
   $$('[data-print]', container).forEach((button) => button.addEventListener('click', async () => {
     try {
       const detail = await rpc('get_appointment_detail', { p_appointment_id: button.dataset.print });
+      if (isCancelledAppointment(detail?.appointment)) { toast('This appointment has been cancelled and cannot be printed.', 'error'); return; }
       printPatientAppointmentCard(detail);
     } catch (error) { toast(error.message, 'error'); }
   }));
@@ -658,7 +673,7 @@ async function renderDashboard(container, api) {
     .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
     .slice(0, 3);
   const updatesHtml = updates.length
-    ? updates.map((u) => `<div class="pd-update"><strong>${esc(u.event_type || u.status || 'Update')}</strong><p>${esc(u.remarks || '')}</p><small>${esc(formatDateTime(u.timestamp))}</small></div>`).join('')
+    ? updates.map((u) => `<div class="pd-update"><strong>${esc(patientHistoryText(u.event_type || u.status || 'Update'))}</strong><p>${esc(patientHistoryText(u.remarks))}</p><small>${esc(formatDateTime(u.timestamp))}</small></div>`).join('')
     : '<div class="empty-inline">No updates yet.</div>';
 
   // Latest session.
@@ -801,10 +816,9 @@ function appointmentTracker(appt, config, data = {}) {
           <span class="pt-status">${esc(trackerStatusLabel(appt))}</span>
         </div>
         <dl class="pt-rows">${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-        <div class="pt-actions">
+        ${!isCancelledAppointment(appt) ? `<div class="pt-actions">
           <button type="button" class="btn btn-primary btn-small" data-print="${id}">Print / Save as PDF</button>
-          <button type="button" class="btn btn-secondary btn-small" data-print="${id}">Print</button>
-        </div>
+        </div>` : ''}
       </section>
       ${side}
     </div>
@@ -1063,7 +1077,7 @@ async function renderBookAppointment(container, api) {
   }
 
   function header() {
-    return renderSectionHeader({ eyebrow: 'Patient Panel', title: 'Book Appointment', subtitle: 'Choose your preferred date and shift. Our staff will confirm your final schedule and machine.' });
+    return renderSectionHeader({ eyebrow: 'Patient', title: 'Book Appointment', subtitle: 'Choose your preferred date and shift. Our staff will confirm your final schedule and machine.' });
   }
 
   async function render() {
@@ -1237,7 +1251,7 @@ async function renderMyRecords(container, api) {
     </article>`).join('')}</div>`;
   }
 
-  container.innerHTML = `${renderSectionHeader({ eyebrow: 'Patient Panel', title: 'My Records', subtitle: 'A read-only view of your information, documents and dialysis history.' })}<div class="panel-stack">${tabs}${tab === 'medical' ? medicalTab() : tab === 'documents' ? documentsTab() : historyTab()}</div>`;
+  container.innerHTML = `${renderSectionHeader({ eyebrow: 'Patient', title: 'My Records', subtitle: 'A read-only view of your information, documents and dialysis history.' })}<div class="panel-stack">${tabs}${tab === 'medical' ? medicalTab() : tab === 'documents' ? documentsTab() : historyTab()}</div>`;
   $$('[data-tab]', container).forEach((button) => button.addEventListener('click', () => api.navigate('my-records', { tab: button.dataset.tab })));
   $('[data-edit-profile]', container)?.addEventListener('click', () => api.openProfile());
   if (tab === 'documents') {
@@ -1292,6 +1306,6 @@ async function init() {
 
 init().catch((error) => {
   const app = $('#app');
-  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Patient Panel</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
+  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Patient</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
   console.error(error);
 });

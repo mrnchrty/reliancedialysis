@@ -151,7 +151,7 @@ export async function setupPanel({ role, context: initialContext, sidebar = [], 
       <header class="app-header">
         <button type="button" class="icon-btn mobile-menu" id="mobile-menu" aria-label="Open navigation" aria-expanded="false">☰</button>
         <a class="header-logo" href="/public/index.html" aria-label="Reliance Dialysis Center Web home"><span class="brand-lockup"><img src="/assets/images/reliance-mark.png" alt="" aria-hidden="true" /><span class="brand-lockup-text"><strong>RELIANCE</strong><small>DIALYSIS CENTER WEB</small></span></span></a>
-        <div class="header-title"><span>${esc(role === 'super_admin' ? 'Administrator' : role === 'staff' ? 'Staff Panel' : 'Patient Panel')}</span></div>
+        <div class="header-title"><span>${esc(role === 'super_admin' ? 'Administrator' : role === 'staff' ? 'Staff' : 'Patient')}</span></div>
         <div class="header-actions">
           <div class="notification-wrap">
             <button type="button" class="icon-btn notification-button" id="notification-button" aria-label="Notifications" aria-expanded="false">${BELL_SVG}<span class="notification-badge" id="notification-badge" hidden>0</span></button>

@@ -1,4 +1,4 @@
-// Administrator Panel — users, staff roles, system/machine configuration, analytics and audit logs.
+// Administrator — users, staff roles, system/machine configuration, analytics and audit logs.
 // Sensitive account operations use the secure admin-accounts Edge Function or protected RPCs.
 import {
   $, $$, esc, formatDate, formatDateTime, shortId, badge,
@@ -9,13 +9,13 @@ import { getSupabase, rpc, invokeAdminAccounts } from '../core/supabase.js';
 import { guardRole } from '../core/auth.js';
 import { setupPanel } from '../core/layout.js';
 import { slotDisplay, prettyDocumentType, configTimeSlots, WEEKDAY_NAMES } from '../core/forms.js';
-import { lineChart, barChart, horizontalBars, donutChart, chartCard } from '../core/charts.js';
+import { lineChart, barChart, donutChart, chartCard } from '../core/charts.js';
 import {
   toast, openModal, confirmDialog, renderTable, renderKeyValue, rawHtml,
   renderSectionHeader, renderStatCard, validateForm, setFormMessage, withButton, showLoading
 } from '../core/ui.js';
 import { downloadAnalyticsCSV, downloadAuditCSV, printAuditReport } from '../core/reports.js';
-import { monthRanges, overviewRate, recommendationContext, knownAnalyticsValues, sampleDataNotice, demandExtremes, monthlyOutcomeRecommendations } from './analytics-overview.js';
+import { monthRanges, overviewRate, recommendationContext, sampleDataNotice, demandExtremes, monthlyOutcomeRecommendations } from './analytics-overview.js';
 import { loadConfig } from '../core/config.js';
 import { printReport } from '../core/ui.js';
 
@@ -368,8 +368,8 @@ async function openAdminMachineModal(machine, api, reload) {
       ${inputField({ name: 'machine_name', label: 'Machine name', value: machine?.machine_name || '', required: true })}
       ${selectField({ name: 'machine_status', label: 'Machine status', options: ['Available', 'Occupied', 'Maintenance', 'Offline', 'Unavailable'], value: machine?.machine_status || 'Available', required: true })}
       ${inputField({ name: 'daily_capacity', label: 'Daily capacity', type: 'number', min: '1', value: machine?.daily_capacity ?? 3, required: false })}
-      ${textareaField({ name: 'description', label: 'Description', value: machine?.description || '', required: false, rows: 3, className: 'span-2' })}
-      ${textareaField({ name: 'maintenance_remarks', label: 'Maintenance remarks', value: machine?.maintenance_remarks || '', required: false, rows: 3, className: 'span-2' })}
+      ${machine ? textareaField({ name: 'description', label: 'Description', value: machine?.description || '', required: false, rows: 3, className: 'span-2' }) : ''}
+      ${machine ? textareaField({ name: 'maintenance_remarks', label: 'Maintenance remarks', value: machine?.maintenance_remarks || '', required: false, rows: 3, className: 'span-2' }) : ''}
       ${checkboxField({ name: 'is_active', label: 'Active machine', checked: machine ? Boolean(machine.is_active) : true })}
     </div></form>`,
     actions: [
@@ -495,21 +495,14 @@ async function renderMachineScheduleConfiguration(container, api) {
   render();
 }
 
-const ANALYTICS_KEYS = ['trends', 'demographics', 'attendance', 'machines', 'demand'];
-const ANALYTICS_PIE_COLORS = ['#0a4fa0', '#d62828', '#16875a', '#b7791f'];
-
-function groupTotals(rows, keyField, valueField) {
-  const totals = new Map();
-  for (const r of rows || []) totals.set(r[keyField], (totals.get(r[keyField]) || 0) + Number(r[valueField] || 0));
-  return [...totals.entries()].map(([label, value]) => ({ label, value }));
-}
+const ANALYTICS_KEYS = ['trends', 'attendance', 'machines', 'demand'];
 
 async function renderAnalytics(container, api) {
   showLoading(container, 'Loading analytics workspace…');
   const isDemo = (await loadConfig()).demoMode;
   const state = {
     start: addDays(manilaTodayISO(), -149), end: manilaTodayISO(), granularity: 'monthly',
-    monthly: [], weekly: null, overviewErrors: [], overviewData: {},
+    monthly: [], overviewErrors: [], overviewData: {},
     bundle: null, data: {}, errors: {}
   };
 
@@ -517,7 +510,6 @@ async function renderAnalytics(container, api) {
     const filters = {};
     switch (key) {
       case 'trends': return ['get_analytics_trends', { p_start_date: state.start, p_end_date: state.end, p_granularity: state.granularity, p_filters: filters }];
-      case 'demographics': return ['get_analytics_demographics', { p_end_date: state.end, p_filters: filters }];
       case 'attendance': return ['get_analytics_attendance', { p_start_date: state.start, p_end_date: state.end, p_filters: filters }];
       case 'machines': return ['get_analytics_machines', { p_start_date: state.start, p_end_date: state.end, p_filters: filters }];
       default: return ['get_analytics_demand', { p_start_date: state.start, p_end_date: state.end, p_filters: filters }];
@@ -543,123 +535,108 @@ async function renderAnalytics(container, api) {
     const segments = monthRanges(state.start, state.end);
     const monthly = await Promise.all(segments.map(async (segment) => {
       const args = { p_start_date: segment.start, p_end_date: segment.end, p_filters: {} };
-      const [trend, attendance, demand, machines] = await Promise.allSettled([
+      const [trend, attendance] = await Promise.allSettled([
         rpc('get_analytics_trends', { ...args, p_granularity: 'monthly' }),
-        rpc('get_analytics_attendance', args),
-        rpc('get_analytics_demand', args),
-        rpc('get_analytics_machines', args)
+        rpc('get_analytics_attendance', args)
       ]);
-      if ([trend, attendance, demand, machines].some((result) => result.status === 'rejected')) state.overviewErrors.push(segment.label);
+      if ([trend, attendance].some((result) => result.status === 'rejected')) state.overviewErrors.push(segment.label);
       return { ...segment, total: trend.status === 'fulfilled' ? trend.value.kpis?.appointments_total : null,
         completed: trend.status === 'fulfilled' ? trend.value.kpis?.completed_sessions : null,
-        counts: attendance.status === 'fulfilled' ? attendance.value.counts : null,
-        demand: demand.status === 'fulfilled' ? demand.value.total_requests : null,
-        capacity: machines.status === 'fulfilled' ? machines.value.kpis?.total_available_slots : null };
+        counts: attendance.status === 'fulfilled' ? attendance.value.counts : null };
     }));
     state.monthly = monthly;
-    try { state.weekly = await rpc('get_analytics_trends', { p_start_date: state.start, p_end_date: state.end, p_granularity: 'weekly', p_filters: {} }); }
-    catch { state.weekly = null; state.overviewErrors.push('weekly trends'); }
-  }
-
-  function demographicsBody() {
-    const D = state.data.demographics;
-    const unavailable = `<p class="field-hint">Patient demographics are unavailable${state.errors.demographics ? `: ${esc(state.errors.demographics)}` : ''}.</p>`;
-      const demo = D || {};
-      const ageRows = knownAnalyticsValues(demo.age_sex, 'age_group');
-      const sexRows = knownAnalyticsValues(demo.age_sex, 'sex');
-      const municipalityRows = knownAnalyticsValues(demo.municipality, 'municipality');
-      return `<div class="panel-grid three">
-          ${renderStatCard({ label: 'Patients matching', value: D ? demo.total ?? 0 : '—', note: D ? 'Registered on or before the end date' : 'Unavailable' })}
-          ${renderStatCard({ label: 'Municipality to confirm', value: D ? demo.to_confirm ?? 0 : '—', note: 'Matched from address text', tone: 'amber' })}
-          ${renderStatCard({ label: 'Age groups with patients', value: D ? groupTotals(ageRows, 'age_group', 'patients').length : '—', note: 'Recorded age groups' })}
-        </div>
-        <div class="chart-grid">
-          ${chartCard({ title: 'Patients by age group', subtitle: 'Known ages only; missing values excluded', body: `${D ? horizontalBars({ items: groupTotals(ageRows, 'age_group', 'patients').map((r) => ({ label: r.label, value: r.value })) }) : unavailable}` })}
-          ${chartCard({ title: 'Patients by sex', subtitle: 'Known values only; missing values excluded', body: D ? donutChart({ items: groupTotals(sexRows, 'sex', 'patients').map((r, index) => ({ label: r.label, value: r.value, color: ANALYTICS_PIE_COLORS[index % 4] })) }) : unavailable })}
-          ${chartCard({ title: 'Patients by municipality', subtitle: 'Known values only; missing values excluded', body: D ? horizontalBars({ items: municipalityRows.map((r) => ({ label: r.municipality, value: r.patients })) }) : unavailable, className: 'span-2' })}
-          ${chartCard({ title: 'Municipality table', subtitle: 'Known values only; missing values excluded', body: D ? renderTable({ columns: [{ label: 'Municipality', render: (r) => esc(r.municipality) }, { label: 'Patients', render: (r) => esc(r.patients) }, { label: 'To confirm', render: (r) => esc(r.to_confirm) }], rows: municipalityRows, emptyTitle: 'No municipality data', emptyMessage: 'Municipality is recorded on the patient profile.' }) : unavailable, className: 'span-2' })}
-        </div>`;
   }
 
   function overviewDashboard() {
     const A = state.overviewData.attendance, M = state.overviewData.machines, N = state.overviewData.demand;
-    const total = state.bundle?.appointments?.total_in_range ?? 0;
-    const completed = state.bundle?.sessions?.completed_in_range ?? 0;
-    const counts = A?.counts;
-    const outcomeRate = counts ? overviewRate(Number(counts.cancelled || 0) + Number(counts.missed || 0), total) : null;
-    const rows = state.monthly;
-    const monthlyAvailable = rows.length && rows.every((r) => r.total != null && r.completed != null && r.counts);
-    const unavailable = '<p class="field-hint">Data is unavailable for this selection.</p>';
-    const monthlyChart = (series) => monthlyAvailable ? lineChart({ labels: rows.map((r) => r.label), series }) : unavailable;
-    const heading = (title, subtitle) => `<div class="analytics-overview-heading"><h2>${esc(title)}</h2><p>${esc(subtitle)}</p></div>`;
-    const windows = M?.windows || [];
-    const demandDays = N?.by_day || [], demandSlots = N?.by_slot || [];
-    const occupied = Number(M?.kpis?.occupied_slots || 0), capacity = Number(M?.kpis?.total_available_slots || 0);
-    const free = Math.max(0, capacity - occupied);
-    const recContext = recommendationContext(state.overviewData);
-    const recs = [...[A, M, N, state.overviewData.trends].flatMap((v) => v?.recommendations || []), ...monthlyOutcomeRecommendations(rows, recContext.thresholds)];
-    const concernCount = recs.filter((r) => r.severity === 'warning').length;
+    const total = state.bundle?.appointments?.total_in_range;
+    const completed = state.bundle?.sessions?.completed_in_range;
+    const counts = A?.counts, rows = state.monthly;
+    const unavailable = '<p class="field-hint">Data is unavailable for this period.</p>';
+    const monthlyAvailable = rows.length && rows.every((r) => r.total != null && r.completed != null);
     const extremes = demandExtremes(rows);
-    const cancelledRate = counts ? overviewRate(Number(counts.cancelled || 0), total) : null;
-    const missedRate = counts ? overviewRate(Number(counts.missed || 0), total) : null;
-    const evidence = recContext.attendance;
-    const rateLabel = (value) => value == null ? 'Not available' : `${value}%`;
-    const slotItems = windows.map((w) => ({ label: w.window_start, value: Number(w.rate || 0) }));
-    const attItems = counts ? [
+    const context = recommendationContext(state.overviewData);
+    const monthlyRecs = monthlyOutcomeRecommendations(rows, context.thresholds);
+    const serviceRecs = [A, M, N, state.overviewData.trends].flatMap((v) => v?.recommendations || []).filter((r) => {
+      // Exclude explanations of unrecorded outcomes from the dashboard.
+      if (r.area === 'Attendance' && /no completed dialysis session/i.test(r.message || '')) return false;
+      // Period-specific alerts replace equivalent general alerts, rather than repeating them.
+      if (r.severity !== 'warning') return true;
+      if (r.area === 'Attendance' && monthlyRecs.some((m) => m.area === 'Missed appointments')) return false;
+      if (r.area === 'Cancellations' && monthlyRecs.some((m) => m.area === 'Cancellations')) return false;
+      return true;
+    });
+    const groups = new Map();
+    for (const r of [...serviceRecs, ...monthlyRecs]) {
+      const key = `${r.severity || 'info'}|${r.area || 'Operational review'}`;
+      if (!groups.has(key)) groups.set(key, { severity: r.severity, area: r.area || 'Operational review', messages: [] });
+      if (!groups.get(key).messages.includes(r.message)) groups.get(key).messages.push(r.message);
+    }
+    const recommendations = [...groups.values()].sort((a, b) => (b.severity === 'warning') - (a.severity === 'warning'));
+    const rateNote = (n) => { const rate = overviewRate(Number(n || 0), Number(total || 0)); return rate == null ? 'No appointments in this period' : `${rate}% of appointments`; };
+    const outcomes = counts ? [
       { label: 'Completed', value: counts.attended, color: '#148544' },
       { label: 'Cancelled', value: counts.cancelled, color: '#df9200' },
       { label: 'Missed', value: counts.missed, color: '#b52727' }
     ] : [];
+    const slots = (M?.windows || []).filter((w) => Number(w.available_slots) > 0);
+    const capacity = Number(M?.kpis?.total_available_slots || 0), occupied = Number(M?.kpis?.occupied_slots || 0);
+    const demandBody = extremes
+      ? `<div class="demand-extremes"><p><strong>Highest:</strong> ${esc(extremes.high.join(', '))} · ${esc(extremes.highCount)} appointments</p><p><strong>Lowest:</strong> ${esc(extremes.low.join(', '))} · ${esc(extremes.lowCount)} appointments</p><p class="chart-footnote">${esc(extremes.fullMonths)} full month(s) compared${extremes.excludedPartial ? `; ${esc(extremes.excludedPartial)} partial month(s) excluded` : ''}. Ties are shown together.</p></div>`
+      : '<p class="field-hint">A complete month with appointments and complete monthly data is needed for comparison.</p>';
+    const capacityBody = M && capacity > 0
+      ? `<p><strong>${esc(occupied)}</strong> occupied of <strong>${esc(capacity)}</strong> generated usable slots (${esc(overviewRate(occupied, capacity))}%).</p>${barChart({ labels: slots.map((w) => w.window_start), values: slots.map((w) => w.rate), color: '#137c88' })}`
+      : M ? '<p class="field-hint">No usable slots were generated for this period.</p>' : unavailable;
+    const outcomeAvailable = rows.length && rows.every((r) => r.counts && ['attended', 'cancelled', 'missed'].every((key) => r.counts[key] != null && Number.isFinite(Number(r.counts[key]))));
+    const outcomeRows = outcomeAvailable ? rows.map((r) => ({ ...r, recorded: Number(r.counts.attended) + Number(r.counts.cancelled) + Number(r.counts.missed) })) : [];
+    const completionRows = outcomeRows.filter((r) => r.recorded > 0);
+    const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const demandDays = Array.isArray(N?.by_day) ? [...N.by_day].filter((r) => weekdays.includes(r.label)).sort((a, b) => weekdays.indexOf(a.label) - weekdays.indexOf(b.label)) : [];
+    const demandSlots = Array.isArray(N?.by_slot) ? N.by_slot.filter((r) => r.label != null && String(r.label).trim()) : [];
+    const utilizationItems = capacity > 0 ? [
+      { label: 'Occupied', value: occupied, color: '#137c88' },
+      { label: 'Unoccupied', value: Math.max(capacity - occupied, 0), color: '#a4cdd0' }
+    ] : [];
+    const monthlyTable = monthlyAvailable ? renderTable({ columns: [
+      { label: 'Month', key: 'label' }, { label: 'Appointments', key: 'total' }, { label: 'Completed sessions', key: 'completed' }
+    ], rows }) : unavailable;
+    const utilizationTable = M ? renderTable({ columns: [
+      { label: 'Time window', key: 'window_start' }, { label: 'Occupied', key: 'occupied_slots' },
+      { label: 'Unoccupied', render: (r) => esc(Math.max(Number(r.available_slots) - Number(r.occupied_slots), 0)) },
+      { label: 'Utilization', render: (r) => esc(`${r.rate}%`) }
+    ], rows: slots, emptyTitle: 'No usable slots', emptyMessage: 'No generated usable slots were recorded for this period.' }) : unavailable;
     return `<div class="analytics-overview">
-      <div class="panel-grid three overview-stats">
-        ${renderStatCard({ label: 'Appointments', value: total, note: 'Recorded in selected period' })}
-        ${renderStatCard({ label: 'Completed sessions', value: completed, note: 'Completed dialysis sessions', tone: 'green' })}
-        ${renderStatCard({ label: 'Cancelled / Missed', value: outcomeRate == null ? '—' : `${outcomeRate}%`, note: 'Of appointments in the period', tone: 'red' })}
+      <div class="panel-grid four overview-stats">
+        ${renderStatCard({ label: 'Appointments', value: total ?? '—', note: 'Selected period' })}
+        ${renderStatCard({ label: 'Completed sessions', value: completed ?? '—', note: 'By treatment date', tone: 'green' })}
+        ${renderStatCard({ label: 'Cancelled', value: counts ? counts.cancelled ?? 0 : '—', note: counts ? rateNote(counts.cancelled) : 'Unavailable' })}
+        ${renderStatCard({ label: 'Missed', value: counts ? counts.missed ?? 0 : '—', note: counts ? rateNote(counts.missed) : 'Unavailable', tone: 'amber' })}
       </div>
-      <div class="panel-grid two">
-        ${renderStatCard({ label: 'Cancelled appointments', value: counts ? counts.cancelled ?? 0 : '—', note: cancelledRate == null ? 'Percentage unavailable' : `${cancelledRate}% of appointments in the period` })}
-        ${renderStatCard({ label: 'Missed appointments', value: counts ? counts.missed ?? 0 : '—', note: missedRate == null ? 'Percentage unavailable' : `${missedRate}% of appointments in the period`, tone: 'amber' })}
-      </div>
-      ${heading('Appointment overview', 'Descriptive analytics · Time-series and comparative analysis')}
+      <div class="analytics-overview-heading"><h2>Appointment overview</h2><p>Appointment volume and recorded outcomes.</p></div>
       <div class="chart-grid">
-        ${chartCard({ title: 'Monthly appointments vs. completed dialysis sessions', subtitle: 'Appointments by scheduled date and completed sessions by treatment date.', body: monthlyChart([{ name: 'Appointments', values: rows.map((r) => r.total), color: '#0a4fa0' }, { name: 'Completed sessions', values: rows.map((r) => r.completed), color: '#7043a2' }]) })}
-        ${chartCard({ title: 'Appointment outcome distribution', subtitle: 'Completed, cancelled and missed outcomes only; other appointments are excluded.', body: A ? donutChart({ items: attItems }) : unavailable })}
-        ${chartCard({ title: 'Monthly cancelled and missed appointments', subtitle: 'Recorded outcomes by appointment date.', body: monthlyChart([{ name: 'Cancelled', values: rows.map((r) => r.counts?.cancelled), color: '#df9200' }, { name: 'Missed', values: rows.map((r) => r.counts?.missed), color: '#b52727' }]) })}
-        ${chartCard({ title: 'Appointment completion rate by month', subtitle: 'Appointments with a completed session ÷ appointments. Months without appointments have no rate.', body: monthlyAvailable && rows.some((r) => r.total > 0) ? lineChart({ labels: rows.filter((r) => r.total > 0).map((r) => r.label), series: [{ name: 'Completion rate (%)', values: rows.filter((r) => r.total > 0).map((r) => overviewRate(r.counts.attended, r.total)), color: '#16875a' }] }) : unavailable })}
+        ${chartCard({ title: 'Monthly appointments vs. completed dialysis sessions', subtitle: 'Monthly totals; appointments and sessions are counted separately.', body: monthlyAvailable ? lineChart({ labels: rows.map((r) => r.label), series: [{ name: 'Appointments', values: rows.map((r) => r.total), color: '#0a4fa0' }, { name: 'Completed sessions', values: rows.map((r) => r.completed), color: '#7043a2' }] }) : unavailable })}
+        ${chartCard({ title: 'Appointment outcome distribution', subtitle: 'Completed, cancelled and missed only; other appointments are excluded.', body: A ? donutChart({ items: outcomes }) : unavailable })}
+        ${chartCard({ title: 'Monthly cancelled and missed appointments', subtitle: 'Recorded outcomes by appointment date, shown separately.', body: outcomeAvailable ? lineChart({ labels: rows.map((r) => r.label), series: [{ name: 'Cancelled', values: rows.map((r) => r.counts.cancelled), color: '#df9200' }, { name: 'Missed', values: rows.map((r) => r.counts.missed), color: '#b52727' }] }) : unavailable })}
+        ${chartCard({ title: 'Completion share by month', subtitle: 'Completed among recorded completed, cancelled and missed outcomes; other appointments excluded.', body: outcomeAvailable && completionRows.length ? lineChart({ labels: completionRows.map((r) => r.label), series: [{ name: 'Completed share', values: completionRows.map((r) => overviewRate(Number(r.counts.attended), r.recorded)), color: '#148544' }] }) : unavailable })}
       </div>
-      ${chartCard({ title: 'Highest and lowest monthly appointment demand', subtitle: 'Full calendar months only, based on appointment dates. Partial months are excluded.', body: extremes ? `<div class="demand-extremes"><p><strong>Highest:</strong> ${esc(extremes.high.join(', '))} · ${esc(extremes.highCount)} appointments</p><p><strong>Lowest:</strong> ${esc(extremes.low.join(', '))} · ${esc(extremes.lowCount)} appointments</p><p class="chart-footnote">${esc(extremes.fullMonths)} full month(s) compared${extremes.excludedPartial ? `; ${esc(extremes.excludedPartial)} partial month(s) excluded` : ''}. Equal counts are shown as ties.</p></div>` : '<p class="field-hint">No comparison is available: at least one complete month with appointments and complete monthly data is needed.</p>' })}
-      ${heading('Appointment demand analysis', 'Descriptive analytics · Frequency distribution analysis')}
+      <div class="analytics-overview-heading"><h2>Appointment demand analysis</h2><p>Based on requested dates and times.</p></div>
       <div class="analytics-three-grid">
-        ${chartCard({ title: 'Appointment demand by day of the week', subtitle: 'Requests by requested weekday.', body: N ? barChart({ labels: demandDays.map((r) => r.label), values: demandDays.map((r) => r.requests), color: '#e58c1c' }) : unavailable })}
-        ${chartCard({ title: 'Appointment demand by time slot', subtitle: 'Requests by preferred shift.', body: N ? barChart({ labels: demandSlots.map((r) => r.label), values: demandSlots.map((r) => r.requests), color: '#e58c1c' }) : unavailable })}
-        ${chartCard({ title: 'Weekly appointment trend', subtitle: 'Appointments by confirmed date, or requested date when unconfirmed.', body: state.weekly ? lineChart({ labels: (state.weekly.trend || []).map((r) => r.period), series: [{ name: 'Appointments', values: (state.weekly.trend || []).map((r) => r.total), color: '#0a4fa0' }] }) : unavailable })}
+        ${chartCard({ title: 'Demand by day of the week', subtitle: 'Number of requests by weekday.', body: N ? barChart({ labels: demandDays.map((r) => r.label), values: demandDays.map((r) => r.requests), color: '#df9200' }) : unavailable })}
+        ${chartCard({ title: 'Demand by time slot', subtitle: 'Number of requests for each shift.', body: N ? barChart({ labels: demandSlots.map((r) => r.label), values: demandSlots.map((r) => r.requests), color: '#df9200' }) : unavailable })}
+        ${chartCard({ title: 'Highest and lowest monthly demand', subtitle: 'Full calendar months only.', body: demandBody })}
       </div>
-      ${heading('Dialysis schedule utilization', 'Occupied and remaining generated slots on operating machines')}
-      <div class="chart-grid">
-        ${chartCard({ title: 'Schedule utilization by time slot', subtitle: 'Occupied slots as a percentage of generated usable slots.', body: M ? barChart({ labels: slotItems.map((r) => r.label), values: slotItems.map((r) => r.value), color: '#137c88' }) : unavailable })}
-        ${chartCard({ title: 'Overall schedule utilization', subtitle: 'Share of generated usable slots occupied.', body: M ? donutChart({ items: [{ label: 'Occupied', value: occupied, color: '#137c88' }, { label: 'Remaining', value: free, color: '#cfe3ee' }] }) : unavailable })}
+      <div class="analytics-overview-heading"><h2>Dialysis schedule utilization</h2><p>Generated usable machine slots only; ungenerated capacity is not included.</p></div>
+      <div class="analytics-three-grid">
+        ${chartCard({ title: 'Utilization by time window', subtitle: 'Occupied share of generated usable slots.', body: capacityBody })}
+        ${chartCard({ title: 'Overall schedule utilization', subtitle: 'Occupied and unoccupied generated usable slots.', body: M && capacity > 0 ? donutChart({ items: utilizationItems }) : M ? '<p class="field-hint">No usable slots were generated for this period.</p>' : unavailable })}
+        ${chartCard({ title: 'Capacity data limits', subtitle: 'Interpretation', body: '<p>Day-by-day capacity, released-slot rebooking, and weekly demand comparisons are not available from the current analytics data. They are not estimated here.</p>' })}
       </div>
-      ${heading('Supporting tables', 'Monthly operational summary and utilization summary')}
-      <div class="chart-grid">
-        ${chartCard({ title: 'Monthly operational summary', body: renderTable({ columns: [{ label: 'Month', key: 'label' }, { label: 'Appointments', render: (r) => esc(r.total ?? '—') }, { label: 'Completed sessions', render: (r) => esc(r.completed ?? '—') }], rows }) })}
-        ${chartCard({ title: 'Schedule utilization summary', body: M ? renderTable({ columns: [{ label: 'Time slot', render: (r) => esc(r.window_start) }, { label: 'Occupied', render: (r) => esc(r.occupied_slots) }, { label: 'Remaining', render: (r) => esc(Math.max(0, Number(r.available_slots || 0) - Number(r.occupied_slots || 0))) }], rows: windows }) : unavailable })}
-      </div>
-      ${heading('Patient demographics', 'Patients registered on or before the end of the reporting period.') }
-      ${demographicsBody()}
-      ${heading('Prescriptive analytics', 'Rule-based decision support only. Recommendations do not change schedules or make clinical decisions.')}
-      <div class="panel-grid two overview-stats">
-        ${renderStatCard({ label: 'Detected concerns', value: concernCount, note: 'Warnings from available analytics', tone: 'red' })}
-        ${renderStatCard({ label: 'Recommendations', value: recs.length, note: 'Generated from current rules' })}
-      </div>
-      ${heading('Demand and capacity', 'Period totals for operational review')}
-      <div class="chart-grid">
-        ${chartCard({ title: 'Monthly demand and generated capacity', subtitle: 'Requests by requested date and usable generated slots in each month. Monthly totals do not show whether capacity matched each requested date and shift; missing generated slots do not prove zero actual capacity.', body: rows.every((r) => r.demand != null && r.capacity != null) ? lineChart({ labels: rows.map((r) => r.label), series: [{ name: 'Requests (including cancellations)', values: rows.map((r) => r.demand), color: '#df9200' }, { name: 'Generated usable slots', values: rows.map((r) => r.capacity), color: '#137c88' }] }) : unavailable })}
-      </div>
-      ${heading('General operational recommendations', `Rule-based insights · ${state.start} to ${state.end} · Review before acting`)}
-      ${recContext.missing.length ? `<p class="notice notice-warning">Recommendations may be incomplete: ${esc(recContext.missing.join(', '))} analytics could not be loaded.</p>` : ''}
-      <div class="analytics-recommendations">${recs.length ? recs.map((r) => `<section class="card recommendation-card"><div class="recommendation-title"><h3>${esc(r.area || 'Operational review')}</h3><span class="badge ${r.severity === 'warning' ? 'badge-warning' : 'badge-neutral'}">${r.severity === 'warning' ? 'Review' : 'Note'}</span></div><p>${esc(r.message)}</p></section>`).join('') : `<section class="card recommendation-empty"><div class="recommendation-empty-icon" aria-hidden="true">i</div><div><h3>${recContext.missing.length ? 'Recommendations are incomplete' : 'No recommendations triggered'}</h3><p>${recContext.missing.length ? 'Some sources are unavailable. Try reloading or changing the reporting period; an empty list does not mean there are no concerns.' : 'The available rules did not produce a recommendation for this period. This does not mean that no operational issues exist.'}</p></div></section>`}</div>
-      <section class="recommendation-evidence" aria-label="Recommendation context"><h3>Attendance context</h3>${evidence ? `<p><strong>${esc(evidence.recorded)}</strong> recorded outcomes · Missed rate <strong>${esc(rateLabel(evidence.missedRate))}</strong> · Cancellation rate <strong>${esc(rateLabel(evidence.cancellationRate))}</strong>.</p><p>Missed rate uses completed and missed appointments; cancellation rate uses all three recorded outcomes. Pending appointments are excluded.</p>${recContext.thresholds ? `<p>Attendance alerts require at least ${esc(recContext.thresholds.minimum)} recorded outcomes. Review is triggered at ${esc(recContext.thresholds.missed)}% missed or ${esc(recContext.thresholds.cancellation)}% cancelled.</p>` : ''}` : '<p>Attendance context is unavailable for this period.</p>'}${isDemo ? '<p>Preview figures include fictional sample records and are not clinical evidence.</p>' : ''}</section>
-      ${state.overviewErrors.length ? `<p class="notice notice-warning">Some analytics could not be loaded: ${esc(state.overviewErrors.join(', '))}.</p>` : ''}
+      <div class="analytics-overview-heading"><h2>Supporting tables</h2><p>Monthly totals and generated slot utilization.</p></div>
+      <div class="chart-grid"><section class="card"><h3>Monthly operational summary</h3>${monthlyTable}</section><section class="card"><h3>Schedule utilization by time window</h3>${utilizationTable}</section></div>
+      <div class="analytics-overview-heading"><h2>Operational recommendations</h2><p>Rule-based decision support for ${esc(state.start)} to ${esc(state.end)}. Review before acting; schedules and clinical decisions are not changed automatically.</p></div>
+      ${context.missing.length ? `<p class="notice notice-warning">Recommendations may be incomplete: ${esc(context.missing.join(', '))} analytics could not be loaded.</p>` : ''}
+      <div class="analytics-recommendations">${recommendations.length ? recommendations.map((r) => `<section class="card recommendation-card"><div class="recommendation-title"><h3>${esc(r.area)}</h3><span class="badge ${r.severity === 'warning' ? 'badge-warning' : 'badge-neutral'}">${r.severity === 'warning' ? 'Review' : 'Note'}</span></div>${r.messages.length === 1 ? `<p>${esc(r.messages[0])}</p>` : `<ul>${r.messages.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>`}</section>`).join('') : `<section class="card recommendation-empty"><div class="recommendation-empty-icon" aria-hidden="true">i</div><div><h3>${context.missing.length ? 'Recommendations are incomplete' : 'No recommendations triggered'}</h3><p>${context.missing.length ? 'Some analytics are unavailable. An empty list does not mean there are no concerns.' : 'The available rules did not produce a recommendation for this period. This does not mean there are no operational issues.'}</p></div></section>`}</div>
+      ${state.overviewErrors.length ? `<p class="notice notice-warning">Some monthly analytics could not be loaded: ${esc(state.overviewErrors.join(', '))}.</p>` : ''}
     </div>`;
   }
 
@@ -684,7 +661,6 @@ async function renderAnalytics(container, api) {
         </form>
         <div id="analytics-report-content" class="analytics-overview">
           <div class="notice notice-warning analytics-sample-notice" role="note"><strong>Sample data notice</strong><p>${esc(sampleDataNotice(isDemo))}</p></div>
-          <section class="card analytics-introduction"><h2>About analytics and reports</h2><p>Overall, the analytics model transforms recorded appointment, dialysis session, and scheduling information into understandable operational summaries and rule-based recommendations. Through the dashboard, authorized personnel can monitor the center’s activities, identify scheduling patterns, and make more informed administrative decisions. The accuracy of the presented results depends on the completeness and correctness of the records maintained in the system.</p></section>
           ${overviewDashboard()}
         </div>
       </div>`;
@@ -705,8 +681,8 @@ async function renderAnalytics(container, api) {
     });
     $('[data-print-overview]', container)?.addEventListener('click', () => {
       const report = $('#analytics-report-content', container);
-      printReport({ title: 'Analytics and prescriptive report', subtitle: `${state.start} – ${state.end}`, preparedBy: api.context.displayName, content: report.innerHTML,
-        customStyles: '.panel-grid,.chart-grid,.analytics-three-grid,.analytics-recommendations{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.card{border:1px solid #dce5f0;border-radius:8px;padding:12px;break-inside:avoid}.chart svg{width:100%;height:auto}.chart-legend span,.donut-legend li{display:inline-block;margin-right:10px}.chart-legend i,.donut-legend i{display:inline-block;width:9px;height:9px;margin-right:4px}.donut{width:140px}.donut-legend{list-style:none;padding:0}.analytics-sample-notice{border:1px solid #bc8530;background:#fff8e8;padding:10px}.analytics-sample-notice p{margin:4px 0 0}.recommendation-empty{grid-column:1 / -1}.recommendation-evidence{padding:10px;border-left:3px solid #a6c6e7}.recommendation-evidence p{margin:4px 0}.analytics-overview-heading{margin-top:20px}.analytics-overview-heading p{margin:0}.chart-label{font-size:11px}.badge{font-size:10px}.state-empty{padding:10px}' });
+      printReport({ title: 'Operational Analytics Report', footer: 'Operational decision support only; no clinical conclusions.', subtitle: `${state.start} – ${state.end}`, preparedBy: api.context.displayName, content: report.innerHTML,
+        customStyles: '.analytics-introduction{display:none}.stat-card{border:1px solid #e1e5eb;border-top:3px solid #154da2;border-radius:8px;padding:12px;break-inside:avoid}.stat-card strong{display:block;font-size:22px;color:#154da2}.stat-card small{display:block;color:#59677a}.chart-card h3{margin:0}.chart-card p{color:#59677a}.analytics-recommendations{grid-template-columns:1fr!important}.panel-grid,.chart-grid,.analytics-three-grid,.analytics-recommendations{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.card{border:1px solid #dce5f0;border-radius:8px;padding:12px;break-inside:avoid}.chart svg{width:100%;height:auto}.chart-legend span,.donut-legend li{display:inline-block;margin-right:10px}.chart-legend i,.donut-legend i{display:inline-block;width:9px;height:9px;margin-right:4px}.donut-wrap{display:flex;align-items:center;gap:14px}.donut{width:140px;flex:0 0 140px}.donut-legend{list-style:none;padding:0}.analytics-sample-notice{border:1px solid #bc8530;background:#fff8e8;padding:10px}.analytics-sample-notice p{margin:4px 0 0}.recommendation-empty{grid-column:1 / -1}.recommendation-evidence{padding:10px;border-left:3px solid #a6c6e7}.recommendation-evidence p{margin:4px 0}.analytics-overview-heading{margin-top:20px}.analytics-overview-heading p{margin:0}.chart-label{font-size:18px;fill:#334155}.badge{font-size:12px}.state-empty{padding:10px}' });
     });
     $('[data-csv-analytics]', container)?.addEventListener('click', () => downloadAnalyticsCSV(b, undefined, sampleDataNotice(isDemo)));
   }
@@ -793,6 +769,6 @@ async function init() {
 
 init().catch((error) => {
   const app = $('#app');
-  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Administrator Panel</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
+  if (app) app.innerHTML = `<div class="state-card state-error" style="margin:2rem"><span class="state-icon">!</span><h3>Unable to open Administrator</h3><p>${esc(error.message)}</p><a class="btn btn-primary" href="/public/auth.html?mode=login">Go to Log In</a></div>`;
   console.error(error);
 });

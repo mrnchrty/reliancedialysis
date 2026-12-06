@@ -1,8 +1,14 @@
 // Patient-to-staff booking regression against the browser demo client.
 import assert from 'node:assert/strict';
 import { createDemoSupabaseClient } from '../js/core/demo-supabase.js';
+import { recurringPreviewDates } from '../js/staff/appointment-review.js';
 import { addDays, manilaTodayISO, parseISODate } from '../js/core/dom.js';
 
+assert.deepEqual(recurringPreviewDates('2026-12-07', '2026-12-13', ['Monday', 'Wednesday', 'Friday'], '2026-12-06'), ['2026-12-07', '2026-12-09', '2026-12-11']);
+assert.deepEqual(recurringPreviewDates('2026-12-05', '2026-12-10', ['Monday'], '2026-12-06'), []);
+assert.deepEqual(recurringPreviewDates('2026-12-06', '2027-01-04', ['Monday'], '2026-12-06'), []);
+assert.deepEqual(recurringPreviewDates('2026-02-30', '2026-03-03', ['Monday'], '2026-02-28'), []);
+assert.deepEqual(recurringPreviewDates('2026-12-07', '2026-12-13', [], '2026-12-06'), []);
 const store = new Map();
 globalThis.localStorage = {
   getItem: (key) => store.get(key) ?? null,

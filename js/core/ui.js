@@ -274,20 +274,25 @@ export function downloadCSV(filename, rows, headers = null) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function printReport({ title, subtitle = '', content, preparedBy = '', standalone = false, customStyles = '' }) {
+export function printReport({ title, subtitle = '', content, preparedBy = '', standalone = false, customStyles = '', footer = 'Generated from clinic records. This report is not a clinical certificate.' }) {
   const styles = `
-    :root{color-scheme:light}*{box-sizing:border-box}body{font-family:'Poppins','Segoe UI',Arial,sans-serif;color:#16243b;margin:32px;line-height:1.5}
-    header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #d62828;padding-bottom:16px;margin-bottom:24px}
-    h1{font-size:22px;margin:0;color:#0a4fa0}h2{font-size:16px;color:#0a4fa0;margin:22px 0 8px;border-bottom:1px solid #e2e9f4;padding-bottom:5px}
-    p,small,td,th,dd,dt{font-size:12px}table{width:100%;border-collapse:collapse;margin:10px 0}th,td{border:1px solid #e2e9f4;padding:7px;text-align:left;vertical-align:top}
-    th{background:#f5f8fd;color:#16243b}.kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}.kv div{display:flex;gap:6px;border-bottom:1px solid #EDF2F7;padding:5px 0}.kv dt{font-weight:700;min-width:160px}.kv dd{margin:0}
-    .muted{color:#64748b}.accent{color:#d62828}.footer{margin-top:30px;border-top:1px solid #e2e9f4;padding-top:10px;color:#64748b}
-    @page{size:A4;margin:14mm}@media print{body{margin:0}.no-print{display:none}}`;
+    :root{color-scheme:light}*{box-sizing:border-box}body{font-family:'Poppins','Segoe UI',Arial,sans-serif;color:#111b2e;margin:32px;font-size:13px;line-height:1.55;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    header{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;border-bottom:3px solid #b72a2d;padding-bottom:14px;margin-bottom:20px}
+    .report-identity{display:flex;align-items:center;gap:10px;min-width:0}.report-logo{width:42px;height:42px;object-fit:contain;flex:none}
+    .report-brand{font-family:'Arial Narrow','Segoe UI',Arial,sans-serif;font-stretch:condensed;font-size:20px;font-weight:800;color:#144a9f;line-height:1.15;text-transform:uppercase}.report-brand span{color:#b72a2d}
+    .report-location,.report-meta p{font-size:12px;color:#38465b;margin:3px 0 0}.report-meta{text-align:right}.report-meta strong{font-size:16px;color:#192233}
+    h2{font-size:17px;color:#154da2;margin:20px 0 8px;border-bottom:1px solid #e1e5eb;padding-bottom:6px}h3{font-size:15px;margin:0 0 4px}p,small,td,th,dd,dt{font-size:13px}
+    table{width:100%;border-collapse:separate;border-spacing:0;margin:10px 0;border:1px solid #e1e5eb;border-radius:8px;overflow:hidden}th,td{border-bottom:1px solid #e1e5eb;padding:9px;text-align:left;vertical-align:top}tr:last-child td{border-bottom:0}th{background:#eef2f8;color:#27354a;font-weight:700}thead{display:table-header-group}tr{break-inside:avoid}
+    .key-value{display:grid;grid-template-columns:1fr 1fr;gap:0 24px;margin:0}.key-value>div{border-top:1px solid #e1e5eb;padding:8px 0;break-inside:avoid}.key-value dt{font-size:11px;color:#38465b;font-weight:700;text-transform:uppercase;letter-spacing:.08em}.key-value dd{margin:3px 0 0;font-size:14px;overflow-wrap:anywhere}.key-value small{display:block}
+    .muted{color:#40516a}.footer{margin-top:36px;border-top:1px solid #e1e5eb;padding-top:9px;color:#40516a;font-size:11px}.badge{font-size:12px}.table-wrap{overflow:visible}.state-card{padding:12px 0;color:#59677a}
+    @page{size:A4;margin:14mm}@media print{body{margin:0}.no-print{display:none}h2,h3{break-after:avoid}.card{break-inside:avoid}}
+  `;
+  const timestamp = new Date().toLocaleDateString('en-US', { timeZone: 'Asia/Manila', year: 'numeric', month: 'short', day: 'numeric' });
   const reportHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${styles}
 ${customStyles}</style></head><body>
-    ${standalone ? '' : `<header><div><h1>Reliance Dialysis Center Web</h1><p>${esc(subtitle || 'Authorized record report')}</p></div><div class="muted"><strong>${esc(title)}</strong><br>${new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}<br>Asia/Manila</div></header>`}
+    ${standalone ? '' : `<header><div class="report-identity"><img class="report-logo" src="/assets/images/reliance-mark.png" alt="Reliance Dialysis Center logo"><div><div class="report-brand">Reliance <span>Dialysis Center Inc.</span></div><p class="report-location">Mabini, Batangas</p></div></div><div class="report-meta"><strong>${esc(title)}</strong><p>${subtitle ? `${esc(subtitle)} · ` : ''}Generated ${esc(timestamp)}${preparedBy ? ` by ${esc(preparedBy)}` : ''}</p></div></header>`}
     ${content}
-    ${standalone ? '' : `<p class="footer">Generated from clinic records. ${preparedBy ? `Prepared by ${esc(preparedBy)}. ` : ''}This report is not a clinical certificate.</p>`}
+    ${standalone ? '' : `<p class="footer">${esc(footer)}</p>`}
   </body></html>`;
   // Preview in the page avoids pop-up blockers after asynchronous data fetches.
   const modal = openModal({

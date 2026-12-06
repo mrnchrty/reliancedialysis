@@ -25,15 +25,15 @@ export function patientAppointmentCardHtml(detail) {
 }
 
 export function printPatientAppointmentCard(detail) {
-  printReport({ title: `Appointment ${shortId(detail?.appointment?.appointment_id)}`, standalone: true,
+  printReport({ title: 'Appointment Details', subtitle: 'Patient copy', footer: 'Reliance Dialysis Center Inc.',
     content: patientAppointmentCardHtml(detail), customStyles: `
       body{background:#fff;color:#10264a;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-      .patient-appointment-card{max-width:620px;margin:0 auto;border:1px solid #e1e8f2;border-radius:16px;overflow:hidden;break-inside:avoid}
+      .patient-appointment-card{width:100%;margin:0 auto;border:1px solid #e1e8f2;border-radius:16px;overflow:hidden;break-inside:avoid}
       .patient-appointment-header{background:#10509e;color:#fff;padding:20px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-      .patient-appointment-header div{display:flex;flex-direction:column;gap:3px}.patient-appointment-header div span{font-size:10px;font-weight:700;letter-spacing:.05em;color:#c3d9f4}
-      .patient-appointment-header strong{font-size:22px}.patient-appointment-status{background:#fff;color:#10509e;border-radius:20px;padding:6px 13px;font-size:12px;font-weight:700}
+      .patient-appointment-header div{display:flex;flex-direction:column;gap:3px}.patient-appointment-header div span{font-size:12px;font-weight:700;letter-spacing:.05em;color:#c3d9f4}
+      .patient-appointment-header strong{font-size:22px}.patient-appointment-status{background:#fff;color:#10509e;border-radius:20px;padding:6px 13px;font-size:13px;font-weight:700}
       .patient-appointment-rows{margin:0;padding:0 20px}.patient-appointment-rows div{display:flex;justify-content:space-between;gap:16px;padding:15px 0;border-bottom:1px solid #dce6f2}
-      .patient-appointment-rows div:last-child{border:0}.patient-appointment-rows dt{color:#60728f;font-size:13px}.patient-appointment-rows dd{margin:0;text-align:right;font-size:14px;font-weight:700}
+      .patient-appointment-rows div:last-child{border:0}.patient-appointment-rows dt{color:#40516a;font-size:14px}.patient-appointment-rows dd{margin:0;text-align:right;font-size:15px;font-weight:700;overflow-wrap:anywhere}
     ` });
 }
 
@@ -159,15 +159,15 @@ export function downloadAuditCSV(rows, filename = 'reliance-audit-logs.csv') {
 export function printAuditReport(rows, { filters = {}, preparedBy = '' } = {}) {
   printReport({
     title: 'Audit Log Report',
-    subtitle: 'Protected, filterable audit records — Reliance Dialysis Center Web',
+    footer: 'Confidential. For administrator use only.',
     preparedBy,
-    content: `<h2>Applied filters</h2>${renderKeyValue(Object.entries(filters).map(([k, v]) => [k.replaceAll('_', ' '), v || 'All']))}<h2>Records</h2>${renderTable({
+    content: `<h2>Filters applied</h2>${renderKeyValue(Object.entries(filters).map(([k, v]) => [k.replaceAll('_', ' '), v || 'All']))}<h2>Entries (${esc(rows.length)})</h2>${renderTable({
       columns: [
-        { label: 'Timestamp', render: (r) => esc(formatDateTime(r.created_at)) },
+        { label: 'Time', render: (r) => esc(formatDateTime(r.created_at)) },
         { label: 'Activity', render: (r) => esc(r.activity) },
         { label: 'Module', render: (r) => esc(r.affected_module) },
         { label: 'Record', render: (r) => esc(r.affected_record_id || '—') },
-        { label: 'Actor', render: (r) => esc(r.actor_name || r.actor_email || 'System') },
+        { label: 'Actor', render: (r) => esc(`${r.actor_name || r.actor_email || 'System'}${r.actor_role ? ` · ${r.actor_role}` : ''}`) },
         { label: 'Severity', render: (r) => badge(r.severity) }
       ], rows
     })}<p class="muted">Audit logs are append-only under database policies and cannot be modified by ordinary users.</p>`
@@ -177,39 +177,31 @@ export function printAuditReport(rows, { filters = {}, preparedBy = '' } = {}) {
 export function patientRecordReportHtml(record, { config = {} } = {}) {
   const p = record?.patient || {};
   const m = record?.medical_profile || {};
-  const docs = (record?.documents || []).filter((d) => d.is_current !== false);
-  const days = Array.isArray(m.recurring_days) && m.recurring_days.length ? m.recurring_days.join(', ') : 'Not set';
-  return `<h2>Patient information</h2>
-    ${renderKeyValue([
-      ['Patient ID', shortId(p.patient_id)], ['Full name', p.full_name], ['Email', p.email],
-      ['Date of birth', formatDate(p.date_of_birth)], ['Sex', p.sex_other || p.sex],
-      ['Contact number', p.contact_number], ['Address', p.address]
-    ])}
-    <h2>Medical basics</h2>
-    ${renderKeyValue([
-      ['Blood type', m.blood_type], ['Height (cm)', m.height], ['Baseline weight (kg)', m.weight], ['Kidney condition', m.diagnosis]
-    ])}
-    <h2>Schedule</h2>
-    ${renderKeyValue([
-      ['Recurring days', days], ['Preferred shift', m.preferred_time ? slotDisplay(config, m.preferred_time) : 'Not set']
-    ])}
-    <h2>Documents</h2>
-    ${docs.length ? renderTable({
-      columns: [
-        { label: 'Category', render: (d) => esc(prettyDocumentType(d.document_type)) },
-        { label: 'Filename', render: (d) => esc(d.file_name) },
-        { label: 'Verification', render: (d) => badge(d.verification_status) },
-        { label: 'Uploaded', render: (d) => esc(formatDateTime(d.uploaded_at)) }
-      ], rows: docs
-    }) : '<p class="muted">No current documents on file.</p>'}
-    <p class="muted">Authorized staff copy. Document verification records staff review only.</p>`;
+  const appointments = [...(record?.appointments || [])].sort((a, b) => String(b.confirmed_date || b.requested_date || '').localeCompare(String(a.confirmed_date || a.requested_date || '')));
+  return `<h2>Patient information</h2>${renderKeyValue([
+    ['Patient ID', shortId(p.patient_id)], ['Full name', p.full_name], ['Email', p.email],
+    ['Date of birth', formatDate(p.date_of_birth)], ['Sex', p.sex_other || p.sex],
+    ['Contact', p.contact_number], ['Address', p.address]
+  ])}<h2>Medical profile</h2>${renderKeyValue([
+    ['Diagnosis', m.diagnosis], ['Blood type', m.blood_type], ['Baseline weight', m.weight ? `${m.weight} kg` : null]
+  ])}<p class="muted">Baseline weight is separate from session weights.</p>
+  <h2>Appointments made (dialysis sessions)</h2>${renderTable({
+    columns: [
+      { label: 'Ref', render: (a) => esc(shortId(a.appointment_id)) },
+      { label: 'Date', render: (a) => esc(formatDate(a.confirmed_date || a.requested_date, true)) },
+      { label: 'Time', render: (a) => esc(a.confirmed_start_time ? `${formatTime(a.confirmed_start_time)} – ${formatTime(a.confirmed_end_time)}` : slotDisplay(config, a.requested_time)) },
+      { label: 'Status', render: (a) => esc(a.is_cancelled ? 'Cancelled' : a.appointment_status || '—') },
+      { label: 'Attendance', render: (a) => esc(a.attendance_flag || '—') },
+      { label: 'Machine', render: (a) => esc(a.machine_code || a.machine_snapshot?.machine_code || 'Not yet assigned') }
+    ], rows: appointments, emptyTitle: 'No appointments', emptyMessage: 'No appointments were returned for this patient.'
+  })}`;
 }
 
 export function printPatientRecordReport(record, options = {}) {
   const p = record?.patient || {};
   printReport({
-    title: `Patient record ${shortId(p.patient_id)}`,
-    subtitle: `${p.full_name || ''} — Reliance Dialysis Center Web, Mabini, Batangas`,
+    title: 'Patient Medical Record',
+    footer: 'Confidential medical record. For authorized staff use only.',
     preparedBy: options.preparedBy,
     content: patientRecordReportHtml(record, options)
   });

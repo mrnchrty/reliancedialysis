@@ -83,7 +83,6 @@ function forgotBody() {
 function resetBody() {
   return `<form class="auth-form" id="reset-form" novalidate>
     ${passwordField({ name: 'password', label: t('auth.new_password'), autocomplete: 'new-password' })}
-    ${passwordField({ name: 'confirm_password', label: t('auth.confirm_new'), autocomplete: 'new-password' })}
     <button class="btn btn-primary" type="submit">${t('auth.update_password')}</button>
     <div class="auth-links"><a href="/public/auth.html?mode=login">${t('auth.back_login')}</a></div>
   </form>`;
@@ -93,7 +92,7 @@ function loginView() {
   currentView = loginView;
   const redirectSuffix = redirect ? `&redirect=${encodeURIComponent(redirect)}` : '';
   root.innerHTML = `
-    <h1>${t('auth.welcome')}</h1>
+    <h1 class="auth-welcome">${t('auth.welcome')}</h1>
     <p class="auth-sub">${t('auth.welcome_sub')}</p>
     ${authError ? `<div class="form-message form-message-error">${esc(authError)}</div>` : ''}
     ${params.get('confirmed') === '1' ? '<div class="form-message form-message-success">Email confirmed. You can now log in.</div>' : ''}
@@ -251,7 +250,6 @@ function registerAccountView() {
       <p class="reg-step-title">${t('auth.step2')} <span>${t('auth.step2_hint')}</span></p>
       ${inputField({ name: 'email', label: t('auth.email'), type: 'email', required: true, autocomplete: 'email', placeholder: 'you@example.com' })}
       ${passwordField({ name: 'password', label: t('auth.password'), autocomplete: 'new-password' })}
-      ${passwordField({ name: 'confirm_password', label: t('auth.confirm_password'), autocomplete: 'new-password' })}
       <div class="auth-actions">
         <button type="button" class="btn btn-secondary" data-back-personal>${t('auth.back')}</button>
         <button class="btn btn-primary" type="submit">${t('auth.create_account')}</button>
@@ -281,10 +279,6 @@ async function handleRegister(form) {
   if (!validateForm(form)) return;
   if (!registerPersonal) { registerPersonalView(); return; }
   const data = new FormData(form);
-  if (String(data.get('password')) !== String(data.get('confirm_password'))) {
-    setFormMessage(form, 'Passwords do not match.', 'error');
-    return;
-  }
   const personal = registerPersonal;
   const button = form.querySelector('button[type="submit"]');
   await withButton(button, async () => {
@@ -336,10 +330,6 @@ async function handleForgot(form) {
 async function handleReset(form) {
   if (!validateForm(form)) return;
   const data = new FormData(form);
-  if (String(data.get('password')) !== String(data.get('confirm_password'))) {
-    setFormMessage(form, 'Passwords do not match.', 'error');
-    return;
-  }
   const button = form.querySelector('button[type="submit"]');
   await withButton(button, async () => {
     await updatePassword(String(data.get('password')));
