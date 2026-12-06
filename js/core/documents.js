@@ -109,7 +109,7 @@ export async function openDocument(doc, mode = 'preview') {
       : `<iframe class="document-preview-frame" src="${esc(url)}#view=FitH" title="Preview of ${esc(doc.file_name)}"></iframe>`;
     openModal({
       title: doc.file_name || 'Document preview',
-      subtitle: `${prettyDocumentType(doc.document_type)} · ${formatBytes(doc.file_size)} · Verification: ${doc.verification_status || 'Pending'}`,
+      subtitle: `${prettyDocumentType(doc.document_type)} · ${formatBytes(doc.file_size)} · Status: ${doc.verification_status === 'Pending' ? 'Submitted' : (doc.verification_status || 'Submitted')}`,
       size: 'large',
       content: `${body}<p class="field-hint">This is a short-lived signed link from private Storage. It expires in 60 seconds and is not a public URL.</p>`,
       actions: [
@@ -137,7 +137,7 @@ export function documentReadiness(config, docs = []) {
 
 export function renderDocumentStatus(doc) {
   if (!doc) return badge('Not submitted');
-  const parts = [badge(doc.verification_status)];
+  const parts = [badge(doc.verification_status === 'Pending' ? 'Submitted' : doc.verification_status)];
   if (doc.correction_requested) parts.push(badge('Update requested', 'warning'));
   if (doc.is_outdated) parts.push(badge('Outdated', 'neutral'));
   if (doc.is_released_to_patient === false) parts.push(badge('Not released', 'neutral'));

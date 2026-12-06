@@ -1401,8 +1401,8 @@ export function createDemoSupabaseClient() {
           if (actor.role !== 'super_admin' && !actor.staff?.permissions?.manage_appointments) return err('Unauthorized: appointment-management permission required.');
           if (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status) || a.machine_slot_id) return err('Only an unconfirmed request can be confirmed.');
           if (!m.is_active || !['Available', 'Occupied'].includes(m.machine_status)) return err('The selected machine is unavailable.');
-          const missing = (db.config.required_document_types || []).filter((type) => !db.patient_documents.some((d) => d.patient_id === a.patient_id && d.document_type === type && d.is_current !== false && !d.is_outdated && !d.correction_requested && d.verification_status === 'Verified'));
-          if (missing.length) return err(`All current required documents must be verified before confirmation. Missing: ${missing.join(', ')}.`);
+          const missing = (db.config.required_document_types || []).filter((type) => !db.patient_documents.some((d) => d.patient_id === a.patient_id && d.document_type === type && d.is_current !== false && !d.is_outdated && !d.correction_requested && ['Pending', 'Verified'].includes(d.verification_status)));
+          if (missing.length) return err(`Current required documents must be submitted before confirmation. Missing: ${missing.join(', ')}.`);
           const configuredSlot = (db.config.time_slots || []).find((s) => s.id === args.p_slot_id);
           const date = args.p_confirmed_date;
           const diff = parseISODate(date) && Math.round((parseISODate(date) - parseISODate(today)) / 86400000);
