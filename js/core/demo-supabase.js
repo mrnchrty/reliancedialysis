@@ -1047,6 +1047,19 @@ export function createDemoSupabaseClient() {
         case 'create_appointment_request': {
           if (!actor.patient) return err('Active patient record required.');
           const slot = (db.config.time_slots || []).find((s) => s.id === args.p_requested_time);
+          const patient = actor.patient;
+          const profile = db.patient_medical_profiles.find((p) => p.patient_id === patient.patient_id);
+          if (!patient.full_name || !patient.date_of_birth || !patient.sex || !patient.address || !patient.municipality || !patient.contact_number || !profile?.height || !profile?.weight || !profile?.blood_type || !profile?.diagnosis) return err('Complete your personal and medical profile before booking.');
+          const missing = (db.config.required_document_types || []).filter((type) => !db.patient_documents.some((d) => d.patient_id === patient.patient_id && d.document_type === type && d.is_current !== false && !d.is_outdated && !d.correction_requested && ['Pending', 'Verified'].includes(d.verification_status)));
+          if (missing.length) return err(`Submit the required documents before booking: ${missing.join(', ')}.`);
+          const date = args.p_requested_date;
+          const diff = parseISODate(date) && Math.round((parseISODate(date) - parseISODate(today)) / 86400000);
+          if (!slot || !Number.isFinite(diff) || diff < (db.config.allow_same_day ? 0 : (db.config.min_lead_days ?? 1)) || diff > (db.config.max_advance_days ?? 90) || !(db.config.operating_days || []).includes(isoWeekday(date))) return err('Select an available date and time.');
+          if (db.appointments.some((a) => a.patient_id === patient.patient_id && a.requested_date === date && a.requested_time === slot.id && !a.is_cancelled && ['Pending', 'Under Review', 'Confirmed'].includes(a.appointment_status))) return err('You already have an active appointment request for this date and time.');
+          ensureSlotsInDb(db, date, date);
+          const free = db.machine_slots.filter((ms) => ms.schedule_date === date && ms.slot_key === slot.id && ms.slot_status === 'Available' && db.dialysis_machines.some((m) => m.machine_id === ms.machine_id && m.is_active && ['Available', 'Occupied'].includes(m.machine_status))).length;
+          const pending = db.appointments.filter((a) => a.requested_date === date && a.requested_time === slot.id && !a.machine_slot_id && !a.is_cancelled && ['Pending', 'Under Review', 'Confirmed'].includes(a.appointment_status)).length;
+          if (free - pending <= 0) return err('The selected date and time no longer have available capacity.');
           const id = uuid();
           const appt = {
             appointment_id: id,
@@ -1126,13 +1139,35 @@ export function createDemoSupabaseClient() {
         }
 
         case 'request_cancellation': {
-          const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id);
+          const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id && x.patient_id === actor.patient?.patient_id);
           if (!a) return err('Appointment not found.');
-          a.cancellation_request = { status: 'Pending', reason: args.p_reason || null, requested_at: nowISO() };
-          a.status_history = [...(a.status_history || []), { status: a.appointment_status, event_type: 'Cancellation Requested', timestamp: nowISO(), remarks: args.p_reason || 'Requested by patient.' }];
+          if (a.is_cancelled) return err('This appointment is already cancelled.');
+          if (!['Pending', 'Under Review', 'Confirmed'].includes(a.appointment_status) || (a.confirmed_date || a.requested_date) < today || (a.attendance_flag || 'Scheduled') !== 'Scheduled' || db.dialysis_sessions.some((session) => session.appointment_id === a.appointment_id)) return err('This appointment cannot be cancelled online. Please contact the clinic.');
+          const reason = String(args.p_reason || '').trim() || null;
+          const original = { requested_date: a.requested_date, requested_time: a.requested_time, confirmed_date: a.confirmed_date, confirmed_start_time: a.confirmed_start_time, confirmed_end_time: a.confirmed_end_time, appointment_status: a.appointment_status, machine_slot_id: a.machine_slot_id };
+          const releasedCapacity = Boolean(a.machine_slot_id);
+          if (a.machine_slot_id) {
+            const machineSlot = db.machine_slots.find((ms) => ms.machine_slot_id === a.machine_slot_id);
+            if (machineSlot && machineSlot.appointment_id === a.appointment_id) {
+              machineSlot.appointment_id = null;
+              if (['Booked', 'Reserved'].includes(machineSlot.slot_status)) machineSlot.slot_status = 'Available';
+            }
+            a.machine_slot_id = null;
+          }
+          if (!a.original_details || !Object.keys(a.original_details).length) a.original_details = original;
+          a.is_cancelled = true;
+          a.cancelled_at = nowISO();
+          a.cancellation_reason = reason;
+          a.cancelled_by_role = 'patient';
+          a.attendance_flag = 'Cancelled';
+          a.reschedule_requested = false;
+          a.cancellation_request = { status: 'Approved', reason, requested_at: nowISO(), processed_at: nowISO(), requested_by: actor.user.id, original_status: a.appointment_status, original_snapshot: original, automatic: true };
+          a.status_history = [...(a.status_history || []), { status: a.appointment_status, event_type: 'Cancelled by Patient', timestamp: nowISO(), remarks: reason || 'Patient cancelled the appointment.' }];
           a.updated_at = nowISO();
+          addNotification(db, actor.user.id, { title: 'Appointment Cancelled', message: 'Your appointment was cancelled.', notification_type: 'Appointment', related_appointment_id: a.appointment_id, destination: { panel: 'patient', section: 'book-appointment', appointment_id: a.appointment_id }, action_label: 'Open appointment' });
+          addAudit(db, actor, { activity: 'Appointment Cancelled by Patient', module: 'Appointments', recordId: a.appointment_id, details: { reason, released_capacity: releasedCapacity } });
           saveDb(db);
-          return ok(a);
+          return ok({ success: true, status: 'Cancelled', is_cancelled: true });
         }
 
         case 'assign_machine_and_confirm_appointment': {
@@ -1140,29 +1175,36 @@ export function createDemoSupabaseClient() {
           const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id);
           const m = db.dialysis_machines.find((x) => x.machine_id === args.p_machine_id);
           if (!a || !m) return err('Appointment or machine not found.');
-          ensureSlotsInDb(db, args.p_confirmed_date, args.p_confirmed_date);
-          let slot = db.machine_slots.find((ms) => ms.machine_id === m.machine_id && ms.schedule_date === args.p_confirmed_date && ms.slot_key === args.p_slot_id);
-          if (!slot) {
-            slot = {
-              machine_slot_id: uuid(), machine_id: m.machine_id, schedule_date: args.p_confirmed_date,
-              start_time: args.p_start_time, end_time: args.p_end_time, slot_status: 'Booked',
-              slot_key: args.p_slot_id, slot_label: args.p_slot_id, appointment_id: a.appointment_id, capacity_source: 'Generated'
-            };
-            db.machine_slots.push(slot);
-          } else {
-            slot.slot_status = 'Booked';
-            slot.appointment_id = a.appointment_id;
-          }
+          if (actor.role !== 'super_admin' && !actor.staff?.permissions?.manage_appointments) return err('Unauthorized: appointment-management permission required.');
+          if (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status) || a.machine_slot_id) return err('Only an unconfirmed request can be confirmed.');
+          if (!m.is_active || !['Available', 'Occupied'].includes(m.machine_status)) return err('The selected machine is unavailable.');
+          const missing = (db.config.required_document_types || []).filter((type) => !db.patient_documents.some((d) => d.patient_id === a.patient_id && d.document_type === type && d.is_current !== false && !d.is_outdated && !d.correction_requested && d.verification_status === 'Verified'));
+          if (missing.length) return err(`All current required documents must be verified before confirmation. Missing: ${missing.join(', ')}.`);
+          const configuredSlot = (db.config.time_slots || []).find((s) => s.id === args.p_slot_id);
+          const date = args.p_confirmed_date;
+          const diff = parseISODate(date) && Math.round((parseISODate(date) - parseISODate(today)) / 86400000);
+          if (!configuredSlot || !Number.isFinite(diff) || diff < (db.config.allow_same_day ? 0 : (db.config.min_lead_days ?? 1)) || diff > (db.config.max_advance_days ?? 90) || !(db.config.operating_days || []).includes(isoWeekday(date))) return err('Select an available date and time.');
+          ensureSlotsInDb(db, date, date);
+          const slot = db.machine_slots.find((ms) => ms.machine_id === m.machine_id && ms.schedule_date === date && ms.slot_key === args.p_slot_id && ms.slot_status === 'Available' && !ms.appointment_id);
+          if (!slot) return err('The selected machine is not available for this date and time.');
+          const free = db.machine_slots.filter((ms) => ms.schedule_date === date && ms.slot_key === configuredSlot.id && ms.slot_status === 'Available' && db.dialysis_machines.some((machine) => machine.machine_id === ms.machine_id && machine.is_active && ['Available', 'Occupied'].includes(machine.machine_status))).length;
+          const pending = db.appointments.filter((item) => item.requested_date === date && item.requested_time === configuredSlot.id && !item.machine_slot_id && !item.is_cancelled && ['Pending', 'Under Review', 'Confirmed'].includes(item.appointment_status)).length;
+          const ownReservation = a.requested_date === date && a.requested_time === configuredSlot.id ? 1 : 0;
+          if (free - pending + ownReservation <= 0) return err('No eligible machine capacity remains for this date and time.');
+          slot.slot_status = 'Booked';
+          slot.appointment_id = a.appointment_id;
           a.machine_slot_id = slot.machine_slot_id;
           a.confirmed_date = args.p_confirmed_date;
-          a.confirmed_start_time = args.p_start_time;
-          a.confirmed_end_time = args.p_end_time;
+          a.confirmed_start_time = configuredSlot.start_time;
+          a.confirmed_end_time = configuredSlot.end_time;
           a.appointment_status = 'Confirmed';
           a.processed_by = actor.staff?.staff_id || null;
           a.staff_remarks = args.p_remarks || a.staff_remarks;
           a.machine_snapshot = { machine_id: m.machine_id, machine_code: m.machine_code, machine_name: m.machine_name };
           a.status_history = [...(a.status_history || []), { status: 'Confirmed', event_type: 'Confirmed & Machine Assigned', timestamp: nowISO(), remarks: `Assigned to ${m.machine_code}.` }];
           a.updated_at = nowISO();
+          const patient = db.patients.find((p) => p.patient_id === a.patient_id);
+          addNotification(db, patient?.user_id, { title: 'Appointment Confirmed', message: `Your appointment is confirmed for ${a.confirmed_date}, ${configuredSlot.display || configuredSlot.id}.`, notification_type: 'Appointment', related_appointment_id: a.appointment_id, destination: { panel: 'patient', section: 'book-appointment', appointment_id: a.appointment_id }, action_label: 'Open appointment' });
           addAudit(db, actor, { activity: 'Confirmed Appointment & Assigned Machine', module: 'Appointments', recordId: a.appointment_id, details: { machine_code: m.machine_code }, severity: 'Info' });
           saveDb(db);
           return ok(a);
@@ -1172,11 +1214,17 @@ export function createDemoSupabaseClient() {
           if (!['staff', 'super_admin'].includes(actor.role)) return err('Unauthorized: staff access required.');
           const a = db.appointments.find((x) => x.appointment_id === args.p_appointment_id);
           if (!a) return err('Appointment not found.');
+          if (actor.role !== 'super_admin' && !actor.staff?.permissions?.manage_appointments) return err('Unauthorized: appointment-management permission required.');
+          if (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status) || a.machine_slot_id) return err('Only unconfirmed requests can change status here.');
+          if (!['Pending', 'Under Review', 'Rejected'].includes(args.p_status)) return err('Invalid appointment status.');
+          if (args.p_status === 'Rejected' && !String(args.p_remarks || '').trim()) return err('A reason is required when rejecting an appointment.');
           a.appointment_status = args.p_status;
           if (args.p_remarks !== undefined) a.staff_remarks = args.p_remarks;
           a.processed_by = actor.staff?.staff_id || null;
           a.status_history = [...(a.status_history || []), { status: args.p_status, event_type: `Status: ${args.p_status}`, timestamp: nowISO(), remarks: args.p_remarks || null }];
           a.updated_at = nowISO();
+          const patient = db.patients.find((p) => p.patient_id === a.patient_id);
+          addNotification(db, patient?.user_id, { title: 'Appointment Status Updated', message: `Your appointment status is now ${args.p_status}.${args.p_remarks ? ` Staff remarks: ${args.p_remarks}` : ''}`, notification_type: 'Appointment', related_appointment_id: a.appointment_id, destination: { panel: 'patient', section: 'book-appointment', appointment_id: a.appointment_id }, action_label: 'Open appointment' });
           addAudit(db, actor, { activity: `Appointment ${args.p_status}`, module: 'Appointments', recordId: a.appointment_id, severity: 'Info' });
           saveDb(db);
           return ok(a);
@@ -1644,9 +1692,10 @@ export function createDemoSupabaseClient() {
             const done = completedIds.has(a.appointment_id);
             if (done) att += 1;
             else if (a.attendance_flag === 'No-Show') miss += 1;
-            else if (a.attendance_flag === 'Cancelled') canc += 1;
+            else if (a.is_cancelled || a.attendance_flag === 'Cancelled') canc += 1;
             else sched += 1;
-            statusCounts[a.appointment_status] = (statusCounts[a.appointment_status] || 0) + 1;
+            const status = a.is_cancelled ? 'Cancelled' : a.appointment_status;
+            statusCounts[status] = (statusCounts[status] || 0) + 1;
           }
           const explicit = att + miss + canc;
           return ok({

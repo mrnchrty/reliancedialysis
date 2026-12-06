@@ -1,11 +1,51 @@
 // Reusable UI states, dialogs, validation, tables, CSV and print helpers.
 import { $, $$, escapeHtml, esc, el, loadingState, errorState, emptyState, csvEscape } from './dom.js';
 
+// Remember the initiating control, not the control that happens to have focus
+// after an asynchronous operation finishes. Ignore modal controls: their feedback
+// belongs inside the modal until it closes.
+let lastPageAction = null;
+let pageToastRoot = null;
+document.addEventListener?.('click', (event) => {
+  const target = event.target instanceof Element ? event.target : event.target?.parentElement;
+  const action = target?.closest('button, a, input, select, textarea');
+  if (action && !action.closest('dialog.modal')) lastPageAction = action;
+}, true);
+document.addEventListener?.('submit', (event) => {
+  if (event.target instanceof Element && !event.target.closest('dialog.modal')) lastPageAction = event.submitter || event.target;
+}, true);
+
+function placePageFeedback(root) {
+  // Put feedback alongside the control's action group or card when possible.
+  const action = lastPageAction?.isConnected ? lastPageAction : document.activeElement;
+  const anchor = action?.closest?.('.form-actions, .toolbar, .card, form, .auth-card, section');
+  if (anchor?.isConnected && !anchor.closest('dialog.modal') && !anchor.contains(root)) {
+    anchor.insertAdjacentElement('afterend', root);
+    return;
+  }
+  // These anchors survive the panels/auth forms replacing their contents.
+  const section = document.querySelector('#section-root, #auth-root');
+  if (section?.isConnected) section.insertAdjacentElement('beforebegin', root);
+  else if (!root.isConnected) document.body.append(root);
+}
+
 function ensureRoots() {
-  let toastRoot = $('#toast-root');
+  let toastRoot = pageToastRoot || $('#toast-root');
   if (!toastRoot) {
     toastRoot = el('div', { id: 'toast-root', class: 'toast-root', 'aria-live': 'polite', 'aria-atomic': 'true' });
+    pageToastRoot = toastRoot;
     document.body.append(toastRoot);
+    // Section re-renders may remove the action's nearby feedback container.
+    // Restore still-active messages at the section boundary instead of losing them.
+    if (typeof MutationObserver !== 'undefined') {
+      const root = toastRoot;
+      new MutationObserver(() => {
+        if (!root.isConnected && root.children.length) {
+          placePageFeedback(root);
+          root.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
+        }
+      }).observe(document.body, { childList: true, subtree: true });
+    }
   }
   let modalRoot = $('#modal-root');
   if (!modalRoot) {
@@ -15,8 +55,20 @@ function ensureRoots() {
   return { toastRoot, modalRoot };
 }
 
+// Modal dialogs live in the browser's top layer, above ordinary page toasts.
+// Keep feedback inside the active dialog; move it to the next visible surface
+// if that dialog closes immediately after a successful action.
+function activeToastRoot() {
+  const { toastRoot, modalRoot } = ensureRoots();
+  const dialogs = $$('dialog.modal[open]', modalRoot);
+  const modalTarget = dialogs.at(-1)?.querySelector('.modal-toast-root');
+  if (modalTarget) return modalTarget;
+  placePageFeedback(toastRoot);
+  return toastRoot;
+}
+
 export function toast(message, type = 'info', timeout = 5200) {
-  const { toastRoot } = ensureRoots();
+  const toastRoot = activeToastRoot();
   const node = el('div', { class: `toast toast-${type}`, role: type === 'error' ? 'alert' : 'status' },
     el('span', { class: 'toast-icon', 'aria-hidden': 'true', text: type === 'error' ? '!' : type === 'success' ? '✓' : 'i' }),
     el('span', { text: message }),
@@ -104,7 +156,9 @@ export async function withButton(button, task, { label = 'Working…', success =
 
 export function openModal({ title, content, subtitle = '', size = 'medium', actions = [], onClose = null, dismissible = true }) {
   const { modalRoot } = ensureRoots();
-  const dialog = el('dialog', { class: `modal modal-${size}`, 'aria-labelledby': 'modal-title' });
+  const titleId = `modal-title-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
+  const dialog = el('dialog', { class: `modal modal-${size}`, 'aria-labelledby': titleId });
+  const modalToastRoot = el('div', { class: 'modal-toast-root', 'aria-live': 'polite', 'aria-atomic': 'false' });
   const body = el('div', { class: 'modal-body' });
   if (typeof content === 'string') body.innerHTML = content;
   else if (content instanceof Node) body.append(content);
@@ -131,13 +185,21 @@ export function openModal({ title, content, subtitle = '', size = 'medium', acti
   };
   dialog.append(
     el('div', { class: 'modal-header' },
-      el('div', {}, el('h2', { id: 'modal-title', text: title }), subtitle ? el('p', { text: subtitle }) : null),
+      el('div', {}, el('h2', { id: titleId, text: title }), subtitle ? el('p', { text: subtitle }) : null),
       dismissible ? el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close dialog', text: '×', onClick: () => api.close() }) : null
     ),
+    modalToastRoot,
     el('div', { class: 'modal-scroll' }, body),
     footer
   );
-  dialog.addEventListener('close', () => { dialog.remove(); onClose?.(); });
+  dialog.addEventListener('close', () => {
+    // A success may be emitted just before this dialog closes. Preserve it in
+    // the underlying dialog, or on the page, rather than losing the message.
+    const destination = activeToastRoot();
+    for (const notice of Array.from(modalToastRoot.children)) destination.append(notice);
+    dialog.remove();
+    onClose?.();
+  });
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); if (dismissible) api.close(); });
   modalRoot.append(dialog);
   api.setActions(actions);
@@ -212,9 +274,7 @@ export function downloadCSV(filename, rows, headers = null) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function printReport({ title, subtitle = '', content, preparedBy = '' }) {
-  const win = window.open('', '_blank', 'noopener,noreferrer,width=980,height=760');
-  if (!win) { toast('Allow pop-ups to open the printable report.', 'error'); return; }
+export function printReport({ title, subtitle = '', content, preparedBy = '', standalone = false, customStyles = '' }) {
   const styles = `
     :root{color-scheme:light}*{box-sizing:border-box}body{font-family:'Poppins','Segoe UI',Arial,sans-serif;color:#16243b;margin:32px;line-height:1.5}
     header{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #d62828;padding-bottom:16px;margin-bottom:24px}
@@ -223,14 +283,37 @@ export function printReport({ title, subtitle = '', content, preparedBy = '' }) 
     th{background:#f5f8fd;color:#16243b}.kv{display:grid;grid-template-columns:1fr 1fr;gap:4px 24px}.kv div{display:flex;gap:6px;border-bottom:1px solid #EDF2F7;padding:5px 0}.kv dt{font-weight:700;min-width:160px}.kv dd{margin:0}
     .muted{color:#64748b}.accent{color:#d62828}.footer{margin-top:30px;border-top:1px solid #e2e9f4;padding-top:10px;color:#64748b}
     @page{size:A4;margin:14mm}@media print{body{margin:0}.no-print{display:none}}`;
-  win.document.open();
-  win.document.write(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${styles}</style></head><body>
-    <header><div><h1>Reliance Dialysis Center Web</h1><p>${esc(subtitle || 'Authorized record report')}</p></div><div class="muted"><strong>${esc(title)}</strong><br>${new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}<br>Asia/Manila</div></header>
+  const reportHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${styles}
+${customStyles}</style></head><body>
+    ${standalone ? '' : `<header><div><h1>Reliance Dialysis Center Web</h1><p>${esc(subtitle || 'Authorized record report')}</p></div><div class="muted"><strong>${esc(title)}</strong><br>${new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' })}<br>Asia/Manila</div></header>`}
     ${content}
-    <p class="footer">Generated from live clinic records. ${preparedBy ? `Prepared by ${esc(preparedBy)}. ` : ''}This report is not a clinical certificate.</p>
-    <script>window.addEventListener('load',()=>setTimeout(()=>window.print(),250));<\/script>
-  </body></html>`);
-  win.document.close();
+    ${standalone ? '' : `<p class="footer">Generated from clinic records. ${preparedBy ? `Prepared by ${esc(preparedBy)}. ` : ''}This report is not a clinical certificate.</p>`}
+  </body></html>`;
+  // Preview in the page avoids pop-up blockers after asynchronous data fetches.
+  const modal = openModal({
+    title: 'Print / Save as PDF', size: 'large',
+    subtitle: 'Review the report, then choose Print or Save as PDF in your browser.',
+    content: '<p class="muted">Select Save as PDF in the browser print dialog to download a PDF.</p>',
+    actions: []
+  });
+  const frame = document.createElement('iframe');
+  frame.className = 'report-preview';
+  frame.title = `Preview: ${title}`;
+  frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
+  frame.srcdoc = reportHtml;
+  modal.body.append(frame);
+  modal.setActions([
+    { label: 'Close', class: 'btn-secondary' },
+    { label: 'Print / Save as PDF', class: 'btn-primary', close: false, onClick: () => {
+      if (!frame.contentWindow || frame.contentDocument?.readyState !== 'complete') {
+        toast('The report is still loading. Please try again.', 'error');
+        return false;
+      }
+      frame.contentWindow.focus();
+      frame.contentWindow.print();
+      return false;
+    } }
+  ]);
 }
 
 export function renderSectionHeader({ eyebrow = '', title, subtitle = '', actions = '' }) {

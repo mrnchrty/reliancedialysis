@@ -542,45 +542,25 @@ END $$;
 CREATE OR REPLACE FUNCTION public.handle_new_auth_user()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public', 'auth'
 AS $$
-DECLARE v_role text; v_name text; v_staff_id uuid;
+DECLARE v_name text;
 BEGIN
-  v_role := COALESCE(NEW.raw_user_meta_data ->> 'intended_role', 'patient');
+  -- raw_user_meta_data is supplied by the registering user and must never
+  -- determine a privileged role. Staff provisioning happens separately through
+  -- the authorized admin-accounts function using the service role.
   v_name := COALESCE(NULLIF(TRIM(NEW.raw_user_meta_data ->> 'full_name'), ''), split_part(NEW.email, '@', 1));
+  INSERT INTO public.patients (user_id, email, full_name)
+  VALUES (NEW.id, NEW.email, v_name) ON CONFLICT (user_id) DO NOTHING;
 
-  IF v_role = 'patient' THEN
-    INSERT INTO public.patients (user_id, email, full_name)
-    VALUES (NEW.id, NEW.email, v_name) ON CONFLICT (user_id) DO NOTHING;
+  PERFORM public.write_notification(
+    NEW.id, 'Welcome to Reliance Dialysis Center Inc.',
+    'Your patient account has been created. Complete your Personal and Medical Profile before booking.',
+    'Welcome', NULL, NULL, NULL, NULL,
+    jsonb_build_object('panel','patient','section','dashboard'), 'Open dashboard'
+  );
 
-    PERFORM public.write_notification(
-      NEW.id, 'Welcome to Reliance Dialysis Center Inc.',
-      'Your patient account has been created. Complete your Personal and Medical Profile before booking.',
-      'Welcome', NULL, NULL, NULL, NULL,
-      jsonb_build_object('panel','patient','section','dashboard'), 'Open dashboard'
-    );
-
-    INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
-    VALUES (NEW.id, NEW.email, v_name, 'patient', 'Patient Account Registered', 'Authentication', NEW.id::text,
-            jsonb_build_object('email', NEW.email, 'full_name', v_name));
-  ELSIF v_role IN ('staff','super_admin') THEN
-    INSERT INTO public.staff (
-      user_id, email, full_name, position, role, contact_number, account_status, permissions, created_by
-    ) VALUES (
-      NEW.id, NEW.email, v_name,
-      COALESCE(NEW.raw_user_meta_data ->> 'position', 'Dialysis Nurse'), v_role,
-      NEW.raw_user_meta_data ->> 'contact_number', 'Active',
-      COALESCE((NEW.raw_user_meta_data -> 'permissions')::jsonb,
-               '{"verify_documents":true,"manage_appointments":true,"manage_machines":true,"record_sessions":true,"release_records":true}'::jsonb),
-      NEW.id
-    ) ON CONFLICT (user_id) DO UPDATE SET
-      email = EXCLUDED.email, full_name = EXCLUDED.full_name,
-      position = EXCLUDED.position, role = EXCLUDED.role,
-      contact_number = EXCLUDED.contact_number, account_status = 'Active'
-    RETURNING staff_id INTO v_staff_id;
-
-    INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
-    VALUES (NEW.id, NEW.email, v_name, v_role, 'Account Created', 'Authentication', NEW.id::text,
-            jsonb_build_object('email', NEW.email, 'full_name', v_name, 'role', v_role));
-  END IF;
+  INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
+  VALUES (NEW.id, NEW.email, v_name, 'patient', 'Patient Account Registered', 'Authentication', NEW.id::text,
+          jsonb_build_object('email', NEW.email, 'full_name', v_name));
   RETURN NEW;
 END $$;
 
@@ -1487,7 +1467,7 @@ CREATE OR REPLACE FUNCTION public.set_appointment_status(
 AS $$
 DECLARE v_appt public.appointments%ROWTYPE; v_patient_user uuid; v_destination jsonb; v_actor jsonb := public.current_actor();
 BEGIN
-  IF NOT public.is_active_staff() THEN RAISE EXCEPTION 'Unauthorized: active staff access required.'; END IF;
+  IF NOT public.has_staff_permission('manage_appointments') THEN RAISE EXCEPTION 'Unauthorized: appointment-management permission required.'; END IF;
   IF p_status NOT IN ('Pending','Under Review','Confirmed','Rejected') THEN
     RAISE EXCEPTION 'Invalid appointment status. Use Pending, Under Review, Confirmed, or Rejected only.';
   END IF;
@@ -1497,6 +1477,9 @@ BEGIN
   SELECT * INTO v_appt FROM public.appointments WHERE appointment_id = p_appointment_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Appointment not found.'; END IF;
   IF v_appt.is_cancelled THEN RAISE EXCEPTION 'A processed cancellation is recorded for this appointment.'; END IF;
+  IF v_appt.appointment_status NOT IN ('Pending','Under Review') OR v_appt.machine_slot_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Only unconfirmed requests can change status here. Use the cancellation or reschedule workflow for confirmed appointments.';
+  END IF;
   IF p_status = 'Rejected' AND NULLIF(trim(COALESCE(p_remarks,'')),'') IS NULL THEN
     RAISE EXCEPTION 'A reason is required when rejecting an appointment.';
   END IF;
@@ -1862,41 +1845,49 @@ BEGIN
   RETURN jsonb_build_object('success',true,'action','approve','new_date',v_date,'new_time',v_time);
 END $$;
 
-CREATE OR REPLACE FUNCTION public.request_cancellation(
-  p_appointment_id uuid, p_reason text DEFAULT NULL
-) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public'
+CREATE OR REPLACE FUNCTION public.request_cancellation(p_appointment_id uuid, p_reason text DEFAULT NULL::text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public'
 AS $$
-DECLARE v_appt public.appointments%ROWTYPE; v_destination jsonb; v_actor jsonb := public.current_actor();
+DECLARE
+  v_appt public.appointments%ROWTYPE;
+  v_actor jsonb := public.current_actor();
+  v_snapshot jsonb;
+  v_reason text := NULLIF(trim(COALESCE(p_reason, '')), '');
 BEGIN
   IF public.is_active_staff() THEN RAISE EXCEPTION 'Use the staff cancellation workflow for operational changes.'; END IF;
   SELECT * INTO v_appt FROM public.appointments
   WHERE appointment_id = p_appointment_id AND patient_id = public.current_patient_id() FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Appointment not found.'; END IF;
-  IF v_appt.is_cancelled OR COALESCE(v_appt.cancellation_request ->> 'status','') = 'Pending' THEN
-    RAISE EXCEPTION 'This appointment is already cancelled or has a pending cancellation request.';
+  IF v_appt.is_cancelled THEN RAISE EXCEPTION 'This appointment is already cancelled.'; END IF;
+  IF v_appt.appointment_status NOT IN ('Pending', 'Under Review', 'Confirmed')
+     OR COALESCE(v_appt.confirmed_date, v_appt.requested_date) < public.app_today()
+     OR COALESCE(v_appt.attendance_flag, 'Scheduled') <> 'Scheduled'
+     OR EXISTS (SELECT 1 FROM public.dialysis_sessions WHERE appointment_id = p_appointment_id) THEN
+    RAISE EXCEPTION 'This appointment cannot be cancelled online. Please contact the clinic.';
   END IF;
 
+  v_snapshot := public.appointment_snapshot(p_appointment_id);
+  PERFORM public.release_machine_slot(p_appointment_id);
   UPDATE public.appointments SET
-    original_details = CASE WHEN original_details = '{}'::jsonb THEN public.appointment_snapshot(p_appointment_id) ELSE original_details END,
-    cancellation_request = jsonb_build_object('status','Pending','reason',p_reason,'requested_at',now(),
-      'requested_by',auth.uid(),'original_status',v_appt.appointment_status,'original_snapshot',public.appointment_snapshot(p_appointment_id)),
-    status_history = public.append_status_history(status_history, v_appt.appointment_status, 'Cancellation Requested',
-      COALESCE(p_reason,'Patient requested cancellation.'), '{}'::jsonb)
+    original_details = CASE WHEN original_details = '{}'::jsonb THEN v_snapshot ELSE original_details END,
+    is_cancelled = true, cancelled_at = now(), cancellation_reason = v_reason,
+    cancelled_by_role = 'patient', attendance_flag = 'Cancelled', reschedule_requested = false,
+    cancellation_request = jsonb_build_object('status','Approved','reason',v_reason,'requested_at',now(),
+      'requested_by',auth.uid(),'processed_at',now(),'original_status',v_appt.appointment_status,
+      'original_snapshot',v_snapshot,'automatic',true),
+    status_history = public.append_status_history(status_history, v_appt.appointment_status, 'Cancelled by Patient',
+      COALESCE(v_reason, 'Patient cancelled the appointment.'), '{}'::jsonb)
   WHERE appointment_id = p_appointment_id;
 
-  v_destination := jsonb_build_object('panel','patient','section','book-appointment','appointment_id',p_appointment_id);
-  PERFORM public.notify_patient(v_appt.patient_id, 'Cancellation Request Sent',
-    format('Your cancellation request for appointment %s is awaiting staff processing.', left(p_appointment_id::text,8)),
-    'Cancellation Update', p_appointment_id, NULL, NULL, v_destination, 'Open appointment');
-  PERFORM public.notify_all_staff('Cancellation Request',
-    format('Cancellation request for appointment %s. Reason: %s', left(p_appointment_id::text,8), COALESCE(p_reason,'Not specified')),
-    'Cancellation Request', p_appointment_id,
-    jsonb_build_object('panel','staff','section','appointment-management','appointment_id',p_appointment_id,'action','cancellation'));
-
+  PERFORM public.notify_patient(v_appt.patient_id, 'Appointment Cancelled',
+    format('Your appointment %s was cancelled.', left(p_appointment_id::text, 8)),
+    'Cancellation Update', p_appointment_id, NULL, NULL,
+    jsonb_build_object('panel','patient','section','book-appointment','appointment_id',p_appointment_id), 'Open appointment');
   INSERT INTO public.audit_logs (user_id, actor_email, actor_name, actor_role, activity, affected_module, affected_record_id, details)
   VALUES (auth.uid(), v_actor ->> 'email', v_actor ->> 'name', v_actor ->> 'role',
-    'Cancellation Requested', 'Appointments', p_appointment_id::text, jsonb_build_object('reason',p_reason));
-  RETURN jsonb_build_object('success',true,'status','Pending');
+    'Appointment Cancelled by Patient', 'Appointments', p_appointment_id::text,
+    jsonb_build_object('reason', v_reason, 'released_capacity', v_appt.machine_slot_id IS NOT NULL));
+  RETURN jsonb_build_object('success', true, 'status', 'Cancelled', 'is_cancelled', true);
 END $$;
 
 CREATE OR REPLACE FUNCTION public.process_cancellation_request(

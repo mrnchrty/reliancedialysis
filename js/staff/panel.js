@@ -6,6 +6,7 @@ import {
   checkboxField, formData, createSearchSelect, SELECT_PLACEHOLDER, keepSearchFocus
 } from '../core/dom.js';
 import { getSupabase, rpc } from '../core/supabase.js';
+import { isStaffVisibleAppointment } from '../core/staff-visibility.js';
 import { guardRole } from '../core/auth.js';
 import { setupPanel } from '../core/layout.js';
 import { slotDisplay, prettyDocumentType, configTimeSlots, configOperatingDays, WEEKDAY_NAMES, MUNICIPALITIES, MATCHED_MUNICIPALITY_SOURCE } from '../core/forms.js';
@@ -47,15 +48,14 @@ async function loadOpsData() {
     config,
     patients,
     patientsById: new Map(patients.map((p) => [p.patient_id, p])),
-    appointments,
+    appointments: appointments.filter(isStaffVisibleAppointment),
     machines,
     machinesById: new Map(machines.map((m) => [m.machine_id, m]))
   };
 }
 
 function appointmentBadges(appt) {
-  const parts = [badge(appt.appointment_status)];
-  if (appt.is_cancelled) parts.push(badge('Cancellation processed', 'danger'));
+  const parts = [appt.is_cancelled ? badge('Cancelled', 'danger') : badge(appt.appointment_status)];
   if (appt.reschedule_requested) parts.push(badge('Reschedule pending', 'warning'));
   if (appt.cancellation_request?.status === 'Pending') parts.push(badge('Cancellation pending', 'warning'));
   if (appt.correction_request?.document_type) parts.push(badge('Correction requested', 'warning'));
@@ -175,6 +175,7 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
   const detail = await rpc('get_appointment_detail', { p_appointment_id: appointmentId });
   const ops = await loadOpsData();
   const a = detail.appointment || {};
+  if (!isStaffVisibleAppointment(a)) throw new Error('This appointment is no longer available.');
   const p = detail.patient || {};
   const m = detail.medical_profile || {};
   const machine = detail.machine || {};
@@ -232,13 +233,13 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
 
     <section class="card">
       <div class="card-header"><div><h2>Other actions</h2><p>Open an action to use it.</p></div></div>
-      <details class="action-accordion">
+      ${decidable ? `<details class="action-accordion">
         <summary>Set status</summary>
         <form id="status-form" class="stack-form" novalidate><div class="form-grid">
           ${selectField({ name: 'status', label: 'Set status', options: ['Pending', 'Under Review', 'Rejected'], required: true })}
           ${textareaField({ name: 'remarks', label: 'Remarks', required: false, placeholder: 'Required when rejecting', rows: 2 })}
         </div><div class="form-actions"><button type="button" class="btn btn-primary" data-set-status>Apply status</button></div></form>
-      </details>
+      </details>` : '<p class="field-hint">Confirmed and closed appointments cannot be changed using Set status. Use the appropriate cancellation or reschedule workflow.</p>'}
       <details class="action-accordion">
         <summary>Request document correction</summary>
         <form id="correction-form" novalidate><div class="form-grid">
@@ -285,7 +286,7 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
       title: 'Confirm appointment',
       subtitle: `${p.full_name || ''} · ${shortId(a.appointment_id)}`,
       size: 'medium',
-      content: `<form id="decide-confirm-form" novalidate><div class="form-grid">
+      content: `<p class="inline-note">Confirm the requested date and time with the patient. If you choose a different schedule, contact the patient and record their agreement in staff remarks before confirming.</p><form id="decide-confirm-form" novalidate><div class="form-grid">
         ${selectField({ name: 'machine_id', label: 'Dialysis machine', options: machineOptions, required: true })}
         ${inputField({ name: 'confirmed_date', label: 'Confirmed date', type: 'date', value: a.confirmed_date || a.requested_date, required: true })}
         ${selectField({ name: 'slot_id', label: 'Confirmed time slot', options: slotOptions, value: a.requested_time, required: true })}
@@ -301,6 +302,7 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
         const data = formData(form);
         const slot = slots.find((sl) => sl.id === data.slot_id);
         if (!slot) { setFormMessage(form, 'Select a configured time slot.', 'error'); return false; }
+        if ((data.confirmed_date !== a.requested_date || data.slot_id !== a.requested_time) && !String(data.remarks || '').trim()) { setFormMessage(form, 'Record the patient’s agreement in staff remarks when confirming a different schedule.', 'error'); return false; }
         await rpc('assign_machine_and_confirm_appointment', {
           p_appointment_id: a.appointment_id,
           p_machine_id: data.machine_id,
@@ -506,13 +508,13 @@ async function renderAppointmentManagement(container, api) {
     return ops.appointments.filter((a) => {
       const patient = ops.patientsById.get(a.patient_id) || {};
       if (state.selectedDate && String(a.requested_date).slice(0, 10) !== state.selectedDate) return false;
-      if (state.status && a.appointment_status !== state.status) return false;
+      if (state.status && (a.is_cancelled ? 'Cancelled' : a.appointment_status) !== state.status) return false;
       const requestDay = String(a.requested_date).slice(0, 10);
       if (state.thisWeek && (requestDay < weekStart || requestDay > weekEnd)) return false;
       if (state.quick === 'needs' && (a.is_cancelled || !['Pending', 'Under Review'].includes(a.appointment_status))) return false;
       if (state.quick === 'reschedule' && !a.reschedule_requested) return false;
-      if (state.quick === 'cancellation' && a.cancellation_request?.status !== 'Pending') return false;
-      if (state.quick === 'confirmed' && a.appointment_status !== 'Confirmed') return false;
+      if (state.quick === 'cancellation' && !a.is_cancelled && a.cancellation_request?.status !== 'Pending') return false;
+      if (state.quick === 'confirmed' && (a.is_cancelled || a.appointment_status !== 'Confirmed')) return false;
       if (state.quick === 'completed' && a.attendance_flag !== 'Attended') return false;
       if (!needle) return true;
       const haystack = `${a.appointment_id} ${patient.full_name || ''} ${patient.email || ''} ${a.appointment_status} ${a.requested_date} ${formatDate(a.requested_date, true)} ${formatDate(a.requested_date)} ${a.requested_time} ${slotDisplay(ops.config, a.requested_time)}`.toLowerCase();
@@ -552,7 +554,7 @@ async function renderAppointmentManagement(container, api) {
       needs: all.filter((a) => !a.is_cancelled && ['Pending', 'Under Review'].includes(a.appointment_status)).length,
       reschedule: all.filter((a) => a.reschedule_requested).length,
       cancellation: all.filter((a) => a.cancellation_request?.status === 'Pending').length,
-      confirmed: all.filter((a) => a.appointment_status === 'Confirmed').length,
+      confirmed: all.filter((a) => !a.is_cancelled && a.appointment_status === 'Confirmed').length,
       completed: all.filter((a) => a.attendance_flag === 'Attended').length
     };
     const filtered = filteredAppointments().sort(byOldestFirst);
@@ -560,7 +562,7 @@ async function renderAppointmentManagement(container, api) {
     state.page = Math.min(Math.max(1, state.page), pages);
     const start = (state.page - 1) * APPT_PAGE_SIZE;
     const rows = filtered.slice(start, start + APPT_PAGE_SIZE);
-    const pills = [['', 'All requests', counts.all], ['needs', 'Needs action', counts.needs], ['reschedule', 'Reschedule', counts.reschedule], ['cancellation', 'Cancellation', counts.cancellation], ['confirmed', 'Confirmed', counts.confirmed], ['completed', 'Completed', counts.completed]];
+    const pills = [['', 'All requests', counts.all], ['needs', 'Needs action', counts.needs], ['reschedule', 'Reschedule', counts.reschedule], ['cancellation', 'Cancellations', counts.cancellation], ['confirmed', 'Confirmed', counts.confirmed], ['completed', 'Completed', counts.completed]];
     const today = manilaTodayISO();
     const hasFilters = Boolean(state.quick || state.search || state.status || state.selectedDate || state.thisWeek);
     const dayCount = state.selectedDate ? all.filter((a) => String(a.requested_date).slice(0, 10) === state.selectedDate).length : 0;
@@ -860,6 +862,7 @@ async function renderPatientRecord(container, api) {
   async function loadRecord() {
     if (!state.patientId) { state.record = null; return; }
     state.record = await rpc('get_patient_record', { p_patient_id: state.patientId });
+    state.record.appointments = (state.record.appointments || []).filter(isStaffVisibleAppointment);
   }
 
   function tabs() {

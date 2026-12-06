@@ -292,7 +292,10 @@ ul, ol { margin: .5em 0 1em; padding-left: 1.25em; }
 .modal-message { font-size: .95rem; }
 .document-preview-image { max-width: 100%; max-height: 65vh; margin: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); }
 .document-preview-frame { width: 100%; height: min(65vh, 650px); border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fff; }
-.toast-root { position: fixed; z-index: 1000; right: 1rem; bottom: 1rem; display: flex; flex-direction: column; gap: .6rem; max-width: min(92vw, 420px); }
+.toast-root:not(:empty) { display: flex; flex-direction: column; gap: .5rem; margin: .75rem 0; }
+.toast-root .toast { box-shadow: none; }
+.modal-toast-root:not(:empty) { display: flex; flex-direction: column; gap: .5rem; padding: .75rem 1.25rem 0; }
+.modal-toast-root .toast { box-shadow: none; }
 .toast { display: flex; align-items: flex-start; gap: .65rem; background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--blue); border-radius: var(--radius-sm); box-shadow: var(--shadow-md); padding: .8rem .9rem; font-size: .88rem; }
 .toast-success { border-left-color: var(--success); }
 .toast-error { border-left-color: var(--red); }
@@ -399,7 +402,7 @@ ul, ol { margin: .5em 0 1em; padding-left: 1.25em; }
   .modal-body { padding: 1rem; }
   .chatbot { right: .75rem; bottom: .75rem; }
   .chatbot-toggle-label { display: none; }
-  .toast-root { right: .5rem; left: .5rem; bottom: .5rem; max-width: none; }
+  .toast-root:not(:empty) { margin: .5rem 0; }
 }
 
 /* Site footer: contact strip and copyright bar (shared by landing and login pages). */
@@ -447,3 +450,5 @@ ul, ol { margin: .5em 0 1em; padding-left: 1.25em; }
 .brand-lockup-text strong { font-family: var(--font-display); font-weight: 700; font-size: 30px; line-height: .88; color: var(--blue); letter-spacing: .4px; }
 .brand-lockup-text small { font-family: var(--font-display); font-weight: 700; font-size: 11px; line-height: 1; color: var(--red); letter-spacing: .35px; margin-top: 2px; }
 a:hover .brand-lockup, a.brand:hover, a.header-logo:hover, .sidebar-brand a:hover { text-decoration: none; }
+
+.report-preview { display: block; width: 100%; height: min(55vh, 600px); border: 1px solid var(--line); background: white; }

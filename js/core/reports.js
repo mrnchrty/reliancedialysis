@@ -3,6 +3,40 @@ import { esc, formatDate, formatDateTime, formatTime, shortId, badge } from './d
 import { renderKeyValue, renderTable, renderTimeline, rawHtml, printReport, downloadCSV } from './ui.js';
 import { prettyDocumentType, slotDisplay } from './forms.js';
 
+// Compact patient copy mirrors the appointment card, without medical records.
+export function patientAppointmentCardHtml(detail) {
+  const a = detail?.appointment || {};
+  const p = detail?.patient || {};
+  const labels = { Pending: 'Waiting for confirmation', 'Under Review': 'Documents under review', Confirmed: 'Confirmed', Rejected: 'Not approved' };
+  const status = a.is_cancelled ? 'Cancelled' : labels[a.appointment_status] || a.appointment_status || 'Submitted';
+  const shift = a.confirmed_date && a.confirmed_start_time
+    ? `${formatTime(a.confirmed_start_time)} to ${formatTime(a.confirmed_end_time)}`
+    : String(slotDisplay(detail?.config || {}, a.requested_time) || '—').replace(/\s*[–—-]\s*/, ' to ');
+  const rows = [
+    ['Date', formatDate(a.confirmed_date || a.requested_date, true)],
+    ['Shift', shift], ['Patient', p.full_name || '—'],
+    ['Location', 'Reliance Dialysis Center, Mabini, Batangas'],
+    ['Requested on', formatDateTime(a.created_at)]
+  ];
+  return `<section class="patient-appointment-card"><div class="patient-appointment-header">
+    <div><span>APPOINTMENT DETAILS</span><strong>#${esc(shortId(a.appointment_id))}</strong></div>
+    <span class="patient-appointment-status">${esc(status)}</span></div>
+    <dl class="patient-appointment-rows">${rows.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl></section>`;
+}
+
+export function printPatientAppointmentCard(detail) {
+  printReport({ title: `Appointment ${shortId(detail?.appointment?.appointment_id)}`, standalone: true,
+    content: patientAppointmentCardHtml(detail), customStyles: `
+      body{background:#fff;color:#10264a;font-family:'Segoe UI',Arial,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      .patient-appointment-card{max-width:620px;margin:0 auto;border:1px solid #e1e8f2;border-radius:16px;overflow:hidden;break-inside:avoid}
+      .patient-appointment-header{background:#10509e;color:#fff;padding:20px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+      .patient-appointment-header div{display:flex;flex-direction:column;gap:3px}.patient-appointment-header div span{font-size:10px;font-weight:700;letter-spacing:.05em;color:#c3d9f4}
+      .patient-appointment-header strong{font-size:22px}.patient-appointment-status{background:#fff;color:#10509e;border-radius:20px;padding:6px 13px;font-size:12px;font-weight:700}
+      .patient-appointment-rows{margin:0;padding:0 20px}.patient-appointment-rows div{display:flex;justify-content:space-between;gap:16px;padding:15px 0;border-bottom:1px solid #dce6f2}
+      .patient-appointment-rows div:last-child{border:0}.patient-appointment-rows dt{color:#60728f;font-size:13px}.patient-appointment-rows dd{margin:0;text-align:right;font-size:14px;font-weight:700}
+    ` });
+}
+
 export function appointmentReportHtml(detail, { preparedBy = '', purpose = 'Appointment record' } = {}) {
   const a = detail?.appointment || {};
   const p = detail?.patient || {};

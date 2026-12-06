@@ -9,7 +9,7 @@
     "start": "node server.mjs",
     "build": "node tests/smoke.mjs",
     "lint": "node tests/smoke.mjs",
-    "test": "node tests/smoke.mjs"
+    "test": "node tests/smoke.mjs && node tests/demo-booking.mjs && node tests/feedback.mjs && node tests/staff-visibility.mjs && node tests/booking-steps.mjs && node tests/analytics-overview.mjs"
   },
   "engines": {
     "node": ">=18"

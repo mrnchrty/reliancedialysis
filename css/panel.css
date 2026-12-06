@@ -583,3 +583,22 @@
   .email-search-form .appt-search { max-width: none; flex: 1; }
 }
 
+
+/* Analytics overview uses the same hierarchy as the printable dashboard. */
+.analytics-overview { display: grid; gap: 1rem; }
+.analytics-overview-heading { margin-top: .6rem; }
+.analytics-overview-heading h2 { margin: 0; font-size: 1.15rem; }
+.analytics-overview-heading p, .analytics-period p { margin: .2rem 0 0; color: var(--muted); font-size: .84rem; }
+.analytics-three-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.overview-stats .stat-card { border-top: 3px solid #10509e; }
+.analytics-period { display: flex; align-items: end; gap: 1rem; flex-wrap: wrap; }
+.analytics-period > div:first-child { flex: 1 1 220px; }
+.analytics-period h2 { margin: 0; font-size: 1rem; }
+.analytics-period .form-field { margin: 0; }
+.analytics-recommendations { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.recommendation-title { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.recommendation-title h3 { margin: 0; font-size: 1rem; }
+.analytics-recommendations p { margin: .5rem 0 0; }
+.analytics-details > summary { cursor: pointer; font-weight: 700; padding: .7rem 0; }
+@media (max-width: 1000px) { .analytics-three-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 650px) { .analytics-three-grid, .analytics-recommendations { grid-template-columns: 1fr; } }
