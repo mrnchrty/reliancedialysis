@@ -452,3 +452,5 @@ ul, ol { margin: .5em 0 1em; padding-left: 1.25em; }
 a:hover .brand-lockup, a.brand:hover, a.header-logo:hover, .sidebar-brand a:hover { text-decoration: none; }
 
 .report-preview { display: block; width: 100%; height: min(55vh, 600px); border: 1px solid var(--line); background: white; }
+
+.chatbot-privacy { margin: 0; padding: .55rem .8rem; background: #eef4fc; color: #344b69; font-size: .75rem; line-height: 1.35; }

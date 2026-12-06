@@ -89,3 +89,49 @@ export function monthlyOutcomeRecommendations(rows = [], thresholds) {
   }
   return recommendations;
 }
+
+// Analytics trends omit empty weeks. Include them so gaps are not compressed.
+export function fillWeeklyTrend(start, end, trend) {
+  if (!start || !end || start > end || !Array.isArray(trend)) return [];
+  const date = new Date(`${start}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime())) return [];
+  date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7));
+  const counts = new Map(trend.map((r) => [r.period, Number(r.total)]));
+  const rows = [];
+  while (date.toISOString().slice(0, 10) <= end && rows.length < 54) {
+    const period = date.toISOString().slice(0, 10);
+    const value = counts.get(period);
+    if (value != null && (!Number.isFinite(value) || value < 0)) return [];
+    rows.push({ period, total: value ?? 0 });
+    date.setUTCDate(date.getUTCDate() + 7);
+  }
+  return rows;
+}
+
+// Suggestions describe staff-reviewed operational steps; they never change bookings.
+export function recommendationAction(area, messages = []) {
+  const text = messages.join(' ').toLowerCase();
+  switch (area) {
+    case 'Machine capacity': {
+      const rates = [...text.matchAll(/(\d+(?:\.\d+)?)%/g)].map((match) => Number(match[1]));
+      const high = rates.some((rate) => rate >= 85);
+      const low = rates.some((rate) => rate < 30);
+      if (high && low) return 'Review staffing and machine availability for the highly used windows. Where patients agree and their prescribed schedules permit, consider offering a less-used window.';
+      if (high) return 'Review staffing and machine availability for the highly used windows. Where patients agree and their prescribed schedules permit, consider offering another time.';
+      if (low) return 'Where patients agree and their prescribed schedules permit, consider offering the less-used window when confirming future appointments.';
+      return 'Review machine availability and staffing before adjusting appointment capacity.';
+    }
+    case 'Attendance':
+      if (!/missed rate|missed appointment|no-show/.test(text)) return '';
+    case 'Missed appointments': return 'Contact patients who missed appointments to understand barriers, and review whether reminders or follow-up procedures need improvement. Coordinate any treatment-related follow-up with clinical staff.';
+    case 'Cancellations': return 'Review cancellation patterns and contact eligible patients with pending requests about newly available times, subject to staff confirmation and prescribed schedules.';
+    case 'Demand': return 'Review capacity in the most requested time window. Where patients agree and their prescribed schedules permit, offer other available windows.';
+    case 'Recurring schedules': return 'Ask staff to verify the recurring days and preferred time with each affected patient before generating further requests.';
+    case 'Appointments':
+      if (!text.includes('pending')) return '';
+      return 'Review pending requests and confirm eligible appointments only after the usual document and machine-availability checks.';
+    case 'Dialysis sessions': return 'Check whether completed treatments have been recorded and follow the clinic’s process for correcting missing session records.';
+    case 'Machine status': return 'Review affected assignments and machine availability; arrange reassignment only after staff confirm a suitable slot.';
+    default: return '';
+  }
+}
