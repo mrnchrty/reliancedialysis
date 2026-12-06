@@ -564,14 +564,16 @@ function bindAppointmentActions(container, appointments, api) {
 function documentUploadCard({ type, readiness, context, config, onUploaded }) {
   const current = readiness.current;
   const canUpload = readiness.needsUpload;
-  const id = `upload-${type.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
   return `<article class="document-card" data-doc-type="${esc(type)}">
     <header><div><h3>${esc(prettyDocumentType(type))}</h3><p class="muted">${esc(documentMeta(current))}</p></div>${renderDocumentStatus(current)}</header>
     ${readiness.reusable ? '<div class="notice notice-success">Verified document is reusable for succeeding bookings.</div>' : ''}
     ${current?.correction_requested ? `<div class="notice notice-warning">Staff requested an updated copy: ${esc(current.correction_notes || 'Please upload a corrected document.')}</div>` : ''}
     ${canUpload ? `<div class="upload-drop">
-      <label for="${id}">Upload ${canUpload ? 'replacement' : 'new'} file <span class="required" title="Required">*</span></label>
-      <input id="${id}" type="file" accept=".pdf,.jpg,.jpeg,.png,.webp" data-doc-file />
+      <span>Choose a replacement or new file <span class="required" title="Required">*</span></span>
+      <div><button type="button" class="btn btn-secondary btn-small" data-choose-pdf>Choose PDF</button> <button type="button" class="btn btn-secondary btn-small" data-choose-image>Choose image</button></div>
+      <input type="file" hidden accept=".pdf,application/pdf" data-doc-pdf />
+      <input type="file" hidden accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" data-doc-image />
+      <small class="field-hint" data-selected-file>No file selected</small>
       <small class="field-hint">PDF, JPEG, PNG or WebP; maximum 5 MB. Private Storage only.</small>
       <button type="button" class="btn btn-primary btn-small" data-doc-upload disabled>Upload document</button>
     </div>` : '<p class="muted">No replacement is required unless staff marks this document outdated, rejected, or in need of correction.</p>'}
@@ -582,12 +584,20 @@ function bindDocumentUploads(container, { context, config, readiness, onUploaded
   $$('[data-doc-type]', container).forEach((card) => {
     const type = card.dataset.docType;
     const item = readiness.find((r) => r.type === type);
-    const input = $('[data-doc-file]', card);
+    const pdfInput = $('[data-doc-pdf]', card);
+    const imageInput = $('[data-doc-image]', card);
     const button = $('[data-doc-upload]', card);
-    if (!input || !button || !item?.needsUpload) return;
-    input.addEventListener('change', () => { button.disabled = !input.files?.[0]; });
+    if (!pdfInput || !imageInput || !button || !item?.needsUpload) return;
+    let file = null;
+    $('[data-choose-pdf]', card).addEventListener('click', () => pdfInput.click());
+    $('[data-choose-image]', card).addEventListener('click', () => imageInput.click());
+    for (const input of [pdfInput, imageInput]) input.addEventListener('change', () => {
+      if (!input.files?.[0]) return;
+      file = input.files[0];
+      $('[data-selected-file]', card).textContent = file.name;
+      button.disabled = false;
+    });
     button.addEventListener('click', async () => {
-      const file = input.files?.[0];
       if (!file) return;
       await withButton(button, async () => {
         await uploadPatientDocument({
@@ -954,14 +964,16 @@ async function renderBookAppointment(container, api) {
     const warning = item.needsUpload && cur
       ? `<p class="doc-row-warning">${esc(cur.correction_notes || 'Staff asked for a new copy. Please upload it again.')}</p>` : '';
     const actions = done
-      ? '<button type="button" class="doc-link" data-doc-choose>Replace</button>'
+      ? `<button type="button" class="doc-link" data-doc-choose-pdf>Replace with PDF</button> <button type="button" class="doc-link" data-doc-choose-image>Replace with image</button>`
       : `<button type="button" class="btn btn-secondary btn-small" data-doc-camera>Take photo</button>
-         <button type="button" class="btn btn-primary btn-small" data-doc-choose>Choose file</button>`;
+         <button type="button" class="btn btn-secondary btn-small" data-doc-choose-image>Choose image</button>
+         <button type="button" class="btn btn-primary btn-small" data-doc-choose-pdf>Choose PDF</button>`;
     return `<div class="doc-row${done ? ' is-done' : ''}" data-doc-row="${esc(index)}">
       <span class="doc-badge" aria-hidden="true">${done ? '✓' : index + 1}</span>
       <div class="doc-row-body"><strong>${esc(prettyDocumentType(item.type))}</strong><span class="muted">${meta}</span>${warning}</div>
       <div class="doc-row-actions">${actions}</div>
-      <input type="file" hidden accept=".pdf,.jpg,.jpeg,.png,.webp" data-doc-file>
+      <input type="file" hidden accept=".pdf,application/pdf" data-doc-pdf>
+      <input type="file" hidden accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" data-doc-image>
       <input type="file" hidden accept="image/*" capture="environment" data-doc-photo>
     </div>`;
   }
@@ -971,7 +983,8 @@ async function renderBookAppointment(container, api) {
     $$('[data-doc-row]', container).forEach((row) => {
       const item = readiness[Number(row.dataset.docRow)];
       if (!item) return;
-      const fileInput = $('[data-doc-file]', row);
+      const pdfInput = $('[data-doc-pdf]', row);
+      const imageInput = $('[data-doc-image]', row);
       const photoInput = $('[data-doc-photo]', row);
       const upload = async (input) => {
         const picked = input.files?.[0];
@@ -994,9 +1007,11 @@ async function renderBookAppointment(container, api) {
           toast(error.message || 'The file could not be uploaded.', 'error');
         }
       };
-      $$('[data-doc-choose]', row).forEach((b) => b.addEventListener('click', () => fileInput.click()));
+      $('[data-doc-choose-pdf]', row)?.addEventListener('click', () => pdfInput.click());
+      $('[data-doc-choose-image]', row)?.addEventListener('click', () => imageInput.click());
       $('[data-doc-camera]', row)?.addEventListener('click', () => photoInput.click());
-      fileInput.addEventListener('change', () => upload(fileInput));
+      pdfInput.addEventListener('change', () => upload(pdfInput));
+      imageInput.addEventListener('change', () => upload(imageInput));
       photoInput.addEventListener('change', () => upload(photoInput));
     });
   }

@@ -187,7 +187,6 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
   const slotOptions = slots.map((s) => ({ value: s.id, label: s.display || s.label || s.id }));
   const machineOptions = machines.map((mm) => ({ value: mm.machine_id, label: machineLabel(mm) }));
 
-  const pendingDocs = (detail.documents || []).filter((d) => d.is_current !== false && ['Pending', 'Needs Correction'].includes(d.verification_status)).length;
   const decidable = !a.is_cancelled && ['Pending', 'Under Review'].includes(a.appointment_status);
   const patientCard = `<section class="card"><div class="card-header"><div><h2><span>2.</span> Patient information</h2></div>${p.email ? '<button type="button" class="btn btn-secondary btn-small" data-email-patient-appt>Email patient</button>' : ''}</div>${renderKeyValue([
     ['Patient ID', shortId(p.patient_id)], ['Full name', p.full_name], ['Email', p.email], ['Date of birth', formatDate(p.date_of_birth)],
@@ -218,14 +217,14 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
     ${medicalCard}
 
     <section class="card staff-review-card">
-      <div class="card-header"><div><h2><span>4.</span> Submitted documents${pendingDocs ? ` (${pendingDocs} pending)` : ''}</h2><p>Select Preview to check each file before deciding. Verification is a separate action.</p></div></div>
+      <div class="card-header"><div><h2><span>4.</span> Submitted documents</h2><p>Select Preview to check each file before deciding.</p></div></div>
       <div class="staff-review-documents">
         <div>${renderTable({
           columns: [
             { label: 'Category', render: (d) => esc(prettyDocumentType(d.document_type)) },
             { label: 'File', render: (d) => esc(d.file_name) },
             { label: 'Status', render: (d) => renderDocumentStatus(d) },
-            { label: 'Actions', render: (d) => `<button type="button" class="btn btn-secondary btn-small" data-doc-preview="${esc(d.document_id)}">Preview</button> <button type="button" class="btn btn-ghost btn-small" data-doc-download="${esc(d.document_id)}">Download</button> <button type="button" class="btn btn-secondary btn-small" data-doc-verify="${esc(d.document_id)}">Verify</button>` }
+            { label: 'Actions', render: (d) => `<button type="button" class="btn btn-secondary btn-small" data-doc-preview="${esc(d.document_id)}">Preview</button> <button type="button" class="btn btn-ghost btn-small" data-doc-download="${esc(d.document_id)}">Download</button>` }
           ], rows: detail.documents || [], emptyTitle: 'No documents returned', emptyMessage: 'No documents were returned for this appointment.'
         })}</div>
         <div class="staff-review-preview"><h3 data-preview-title>Document preview</h3><div class="staff-review-preview-body" data-preview-body><p>Select a document to preview it here.</p></div><p class="field-hint">Private preview links expire after 60 seconds. Select Preview again to refresh.</p></div>
@@ -422,10 +421,6 @@ async function openStaffAppointmentDetail(appointmentId, api, reload) {
   $$('[data-doc-download]', modal.body).forEach((button) => button.addEventListener('click', async () => {
     const doc = (detail.documents || []).find((d) => d.document_id === button.dataset.docDownload);
     if (doc) await openDocument(doc, 'download');
-  }));
-  $$('[data-doc-verify]', modal.body).forEach((button) => button.addEventListener('click', async () => {
-    const doc = (detail.documents || []).find((d) => d.document_id === button.dataset.docVerify);
-    if (doc) await openVerifyDocumentModal(doc, api, async () => { modal.close(); await reload(); await openStaffAppointmentDetail(appointmentId, api, reload); });
   }));
   $('[data-email-patient-appt]', modal.body)?.addEventListener('click', () => {
     openComposeEmailModal({
