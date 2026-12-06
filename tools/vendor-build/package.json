@@ -1,0 +1,1 @@
+{"name":"reliance-vendor-build","private":true,"type":"module","dependencies":{"@supabase/supabase-js":"2.58.0"},"devDependencies":{"esbuild":"0.25.12"}}

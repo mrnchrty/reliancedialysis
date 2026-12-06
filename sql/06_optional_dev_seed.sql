@@ -1,0 +1,23 @@
+-- RELIANCE DIALYSIS CENTER INC. — OPTIONAL DEVELOPMENT-ONLY SEED
+-- ============================================================
+-- DO NOT RUN THIS FILE IN PRODUCTION.
+-- It intentionally contains no patient, staff, appointment, document, session,
+-- notification, or audit records. Dashboards must show empty states until real
+-- operational records are created through the application.
+--
+-- The supplied reference states ten dialysis machines, but the project brief
+-- requires the actual operational machine count to remain subject to center
+-- confirmation. Therefore no machines are inserted here. Register confirmed
+-- machines through Administrator → Machine and Schedule Configuration.
+--
+-- Example only (left commented so it cannot be mistaken for production data):
+--
+-- INSERT INTO public.dialysis_machines (machine_code, machine_name, machine_status)
+-- VALUES ('DEV-M01','Development machine 01','Available');
+--
+-- After registering real machines, generate capacity for a limited test range:
+-- SELECT public.ensure_capacity_slots(current_date, current_date + 14);
+-- SELECT public.get_schedule_availability(current_date, current_date + 14);
+--
+-- Reset development-only capacity slots (never run against production):
+-- -- DELETE FROM public.machine_slots WHERE capacity_source = 'Generated';

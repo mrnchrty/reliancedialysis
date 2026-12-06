@@ -1,0 +1,8 @@
+{
+  "name": "Reliance Dialysis Center Web",
+  "description": "Reliance Dialysis Center Web in Mabini, Batangas — safe, quality, and compassionate hemodialysis care.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

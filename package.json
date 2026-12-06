@@ -1,0 +1,22 @@
+{
+  "name": "reliance-dialysis-center",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reliance Dialysis Center Inc. — Supabase-backed patient, staff and administrator web application.",
+  "scripts": {
+    "dev": "node server.mjs",
+    "start": "node server.mjs",
+    "build": "node tests/smoke.mjs",
+    "lint": "node tests/smoke.mjs",
+    "test": "node tests/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@google/genai": "^3.7.0",
+    "esbuild": "^0.28.2",
+    "firebase": "^13.4.0"
+  }
+}
