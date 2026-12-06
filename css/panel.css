@@ -599,6 +599,18 @@
 .recommendation-title { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
 .recommendation-title h3 { margin: 0; font-size: 1rem; }
 .analytics-recommendations p { margin: .5rem 0 0; }
-.analytics-details > summary { cursor: pointer; font-weight: 700; padding: .7rem 0; }
 @media (max-width: 1000px) { .analytics-three-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .analytics-three-grid, .analytics-recommendations { grid-template-columns: 1fr; } }
+
+.recommendation-empty { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: .9rem; background: #f8fbff; border: 1px solid #d9e6f4; }
+.recommendation-empty h3, .recommendation-evidence h3 { margin: 0; font-size: .96rem; }
+.recommendation-empty p { margin: .3rem 0 0; color: var(--muted); }
+.recommendation-empty-icon { flex: 0 0 2rem; height: 2rem; border-radius: 50%; display: grid; place-items: center; background: #e4effb; color: #16559b; font-weight: 700; }
+.recommendation-evidence { padding: .9rem 1rem; background: #f4f8fc; border-left: 3px solid #a6c6e7; border-radius: .35rem; }
+.recommendation-evidence p { margin: .35rem 0 0; color: var(--muted); font-size: .85rem; }
+.recommendation-evidence strong { color: var(--text); }
+
+.analytics-sample-notice p { margin: .25rem 0 0; }
+
+.analytics-introduction h2 { margin: 0; font-size: 1rem; }
+.analytics-introduction p { margin: .5rem 0 0; color: var(--muted); line-height: 1.6; }

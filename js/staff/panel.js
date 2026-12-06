@@ -18,7 +18,7 @@ import {
 } from '../core/ui.js';
 import { printAppointmentReport, printPatientRecordReport } from '../core/reports.js';
 import {
-  renderEmailWorkspace, openComposeEmailModal, staffEmailTemplates,
+  openComposeEmailModal, staffEmailTemplates,
   appointmentEmailDraft, patientRecordEmailDraft
 } from '../core/email-workspace.js';
 
@@ -26,8 +26,7 @@ const SIDEBAR = [
   { id: 'dashboard', label: 'Dashboard', icon: '▦' },
   { id: 'appointment-management', label: 'Appointment Management', icon: '▤' },
   { id: 'machine-management', label: 'Machine Management', icon: '⚙' },
-  { id: 'patient-record', label: 'Patient Record', icon: '▧' },
-  { id: 'email', label: 'Email', icon: '✉' }
+  { id: 'patient-record', label: 'Patient Record', icon: '▧' }
 ];
 
 async function selectOrThrow(builder) {
@@ -1194,17 +1193,6 @@ async function renderPatientRecord(container, api) {
   if (state.patientId) await openRecord(state.patientId, state.tab);
 }
 
-async function renderStaffEmail(container, api) {
-  const client = await getSupabase();
-  const patients = await selectOrThrow(client.from('patients').select('full_name,email').order('full_name')).catch(() => []);
-  const recipients = patients.filter((p) => p.email).map((p) => ({ name: p.full_name || p.email, email: p.email }));
-  await renderEmailWorkspace(container, api, {
-    eyebrow: 'Staff Panel',
-    recipients,
-    templates: staffEmailTemplates(api.context.displayName)
-  });
-}
-
 async function init() {
   const context = await guardRole('staff');
   if (!context.staffId) throw new Error('No active staff record was found for this account.');
@@ -1218,8 +1206,7 @@ async function init() {
       dashboard: { render: renderDashboard },
       'appointment-management': { render: renderAppointmentManagement },
       'machine-management': { render: renderMachineManagement },
-      'patient-record': { render: renderPatientRecord },
-      email: { render: renderStaffEmail }
+      'patient-record': { render: renderPatientRecord }
     }
   });
 }

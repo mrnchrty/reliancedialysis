@@ -126,11 +126,12 @@ export function printAnalyticsReport(bundle, { preparedBy = '' } = {}) {
   });
 }
 
-export function downloadAnalyticsCSV(bundle, filename = 'reliance-operational-analytics.csv') {
+export function downloadAnalyticsCSV(bundle, filename = 'reliance-operational-analytics.csv', dataNotice = '') {
   const rows = [];
   const add = (section, metric, value, note = '') => rows.push({ section, metric, value, note });
   const period = bundle?.period || {};
   const def = bundle?.definition || {};
+  if (dataNotice) add('Data notice', 'Sample data', dataNotice);
   add('Period', 'Start', period.start, 'Asia/Manila');
   add('Period', 'End', period.end, 'Asia/Manila');
   add('Period', 'Granularity', period.granularity);
