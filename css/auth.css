@@ -99,3 +99,9 @@ body.auth-register .auth-card .form-field textarea { padding: 10px 14px; }
   body.auth-register .auth-card .form-grid { grid-template-columns: 1fr; }
   body.auth-register .form-grid .span-2 { grid-column: auto; }
 }
+
+/* Keep the login card's branding and introduction aligned as one block. */
+.auth-card:has(.auth-welcome) > a { display: flex; justify-content: center; }
+.auth-card:has(.auth-welcome) .auth-mark { margin: 0 auto 1rem; }
+.auth-welcome + .auth-sub { text-align: center; line-height: 1.5; margin-bottom: 1.25rem; }
+#login-form .field-error:empty { display: none; }
